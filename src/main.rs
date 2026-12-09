@@ -8,15 +8,24 @@ mod signaling;
 mod server;
 mod state;
 mod tunnel;
+mod update;
 
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 use state::AppState;
-use std::{process::exit, sync::Arc};
+use std::{
+    io::{self, Write},
+    process::exit,
+    sync::Arc,
+};
 use tokio::sync::Mutex;
 
 #[derive(Parser)]
-#[command(name = "zusb-bridge", about = "Client-only USB over IP (direct P2P)")]
+#[command(
+    name = "zusb-bridge",
+    about = "Client-only USB over IP (direct P2P)",
+    version
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -77,6 +86,15 @@ enum Commands {
     },
     Doctor,
     Stop,
+    /// Check for a new GitHub release and optionally install it
+    Update {
+        /// Only check; do not download or install
+        #[arg(long)]
+        check: bool,
+        /// Install without asking for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
     /// Test a Cloudflare signaling deployment
     Signal {
         #[arg(long)]
@@ -189,6 +207,7 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
+    update::cleanup_previous();
     let command = cli.command.unwrap_or(Commands::Gui {
         port: 0,
         no_browser: false,
@@ -425,6 +444,40 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 _ => anyhow::bail!("role must be access or use"),
             }
+            Ok(())
+        }
+        Commands::Update { check, yes } => {
+            let info = update::check().await?;
+            println!("Current version: {}", info.current);
+            println!("Latest version:  {}", info.latest);
+            println!("Release: {}", info.release_url);
+            if !info.release_notes.trim().is_empty() {
+                println!("\nRelease notes:\n{}", info.release_notes.trim());
+            }
+            if !info.update_available {
+                println!("\nAlready up to date.");
+                return Ok(());
+            }
+            if check {
+                println!("\nUpdate available. Run `zusb-bridge update` to install.");
+                return Ok(());
+            }
+            if !yes {
+                print!("Download and install {}? [y/N] ", info.latest);
+                io::stdout().flush()?;
+                let mut answer = String::new();
+                io::stdin().read_line(&mut answer)?;
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    println!("Cancelled.");
+                    return Ok(());
+                }
+            }
+            let installed = update::install(&info).await?;
+            println!(
+                "Installed {} ({} bytes) to {}",
+                info.latest, installed.size, installed.path
+            );
+            println!("Restart zusb-bridge to apply the update.");
             Ok(())
         }
         Commands::Doctor => {

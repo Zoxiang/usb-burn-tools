@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to zusb-bridge are documented here. GitHub Release notes
+are generated from the matching section of this file.
+
+## v1.3.0
+
+- Check GitHub Releases for a newer version from the CLI and web UI.
+- Add `zusb-bridge update` with `--check` and `--yes`.
+- Add an **Update** card in the web UI with release notes.
+- Verify downloaded binaries with SHA-256 before replacing the executable.
+- Publish `SHA256SUMS` and release notes with every release.
+
+## v1.2.2
+
+- Report usbipd's "reboot may be required" hint without failing the share.
+- Show the hint on the device in the UI and in the logs.
+
+## v1.2.1
+
+- Windows access side refinements and release metadata.
+
+## v1.2.0
+
+- Windows access side via [usbipd-win](https://github.com/dorssel/usbipd-win):
+  enumerate devices with `usbipd list`, share/unshare with `usbipd bind/unbind`.
+- Require administrator rights and a running `usbipd` service for Windows access.
+- Add Windows doctor checks, a force-share UI option and device-list caching.
+- Document usbipd-win prerequisites and update the platform matrix.
+
+## v1.1.0
+
+- Optional Cloudflare signaling for the pre-connection rendezvous.
+- Publish the access endpoint under `scrypt(code, salt)` and verify it with an
+  HMAC derived from the pairing code.
+- Relay AES-256-GCM encrypted signal messages between the two sides.
+- Add `--signal-url` to the CLI and a signaling URL field to the web UI.
+
+## v1.0.3
+
+- Cross-platform roles: Linux can be the use side; Windows is use-only.
+- Packaging and documentation updates for the Rust client.

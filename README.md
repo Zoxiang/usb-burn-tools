@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.2.2)
+## Downloads (v1.3.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.2.2
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.3.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -164,6 +164,29 @@ zusb-bridge signal --url https://zusb-bridge-signal.<account>.workers.dev \
 ```
 
 GUI and CLI share one running instance via the local control API (`127.0.0.1:8322`).
+
+## Update
+
+The client checks GitHub Releases and can install the latest build:
+
+```bash
+zusb-bridge update --check   # show the latest version and release notes
+zusb-bridge update           # download, verify SHA-256 and install
+zusb-bridge update --yes     # install without asking for confirmation
+```
+
+The web UI has a **Version and update** card in Settings: check for updates,
+read the release notes and install. Restart the program after an update.
+
+Downloads are verified against the release's `SHA256SUMS` before the executable
+is replaced. This protects against corrupted or truncated downloads; the trust
+anchor is the HTTPS GitHub release itself. The downloaded file is never executed
+automatically; you restart the program yourself. If the executable is installed
+in a system directory, run the update with the same privileges used to install
+it (for example `sudo`).
+
+Release notes for every version are in [CHANGELOG.md](CHANGELOG.md); starting
+with v1.3.0, CI also publishes the matching section as the GitHub Release body.
 
 ## Build from source
 

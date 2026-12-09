@@ -308,6 +308,94 @@ async function saveSettings() {
   }
 }
 
+/* ---------------- Update ---------------- */
+
+let pendingUpdate = null;
+
+async function loadVersion() {
+  try {
+    const res = await window.api.getVersion();
+    $('#versionInfo').textContent = '当前版本：' + res.version;
+  } catch (e) {
+    $('#versionInfo').textContent = '当前版本：未知';
+  }
+}
+
+async function checkUpdate() {
+  const btn = $('#btnCheckUpdate');
+  btn.disabled = true;
+  $('#updateResult').textContent = '正在检查 GitHub Releases...';
+  try {
+    const res = await window.api.updateCheck();
+    const update = res.update;
+    $('#versionInfo').textContent = '当前版本：' + update.current;
+    if (!update.updateAvailable) {
+      pendingUpdate = null;
+      $('#updateResult').textContent = '已是最新版本 ' + update.latest + '。';
+      $('#releaseNotes').classList.add('hidden');
+      $('#btnDoUpdate').classList.add('hidden');
+      return;
+    }
+    pendingUpdate = update;
+    $('#updateResult').textContent =
+      '发现新版本 ' + update.latest + '（当前 ' + update.current + '）。';
+    $('#releaseNotes').textContent = update.releaseNotes || '（该版本没有 release note）';
+    $('#releaseNotes').classList.remove('hidden');
+    if (!update.checksumUrl) {
+      $('#updateResult').textContent =
+        '发现新版本 ' + update.latest + '，但该版本未提供 SHA256SUMS，请手动下载。';
+      $('#btnDoUpdate').classList.add('hidden');
+      return;
+    }
+    $('#btnDoUpdate').classList.remove('hidden');
+  } catch (e) {
+    $('#updateResult').textContent = '检查失败: ' + (e.message || e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function installUpdate() {
+  if (!pendingUpdate || !pendingUpdate.checksumUrl) return;
+  const btn = $('#btnDoUpdate');
+  btn.disabled = true;
+  $('#updateResult').textContent = '正在下载并安装 ' + pendingUpdate.latest + ' ...';
+  try {
+    const res = await window.api.updateInstall();
+    if (!res.updateAvailable) {
+      $('#updateResult').textContent = '已是最新版本。';
+      return;
+    }
+    $('#updateResult').textContent = '已安装 ' + res.latest + '，请重启 zusb-bridge 生效。';
+    $('#btnDoUpdate').classList.add('hidden');
+    setStatus(false, '更新已安装，需重启');
+    toast('更新已安装，请重启程序');
+  } catch (e) {
+    $('#updateResult').textContent = '更新失败: ' + (e.message || e);
+    toast(e.message || '更新失败', 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function autoCheckUpdate() {
+  try {
+    const res = await window.api.updateCheck();
+    const update = res.update;
+    if (!update || !update.updateAvailable) return;
+    pendingUpdate = update;
+    $('#versionInfo').textContent = '当前版本：' + update.current;
+    $('#updateResult').textContent =
+      '发现新版本 ' + update.latest + '，可在设置中更新。';
+    $('#releaseNotes').textContent = update.releaseNotes || '（该版本没有 release note）';
+    $('#releaseNotes').classList.remove('hidden');
+    $('#btnDoUpdate').classList.remove('hidden');
+    toast('发现新版本 ' + update.latest + '，可在设置中更新');
+  } catch (e) {
+    // Offline, rate-limited, or air-gapped: the manual check remains available.
+  }
+}
+
 /* ---------------- Events ---------------- */
 
 function bindEvents() {
@@ -373,6 +461,8 @@ function bindEvents() {
 
   $('#btnDoctor').addEventListener('click', runDoctor);
   $('#btnSaveSettings').addEventListener('click', saveSettings);
+  $('#btnCheckUpdate').addEventListener('click', checkUpdate);
+  $('#btnDoUpdate').addEventListener('click', installUpdate);
   $('#btnClearLogs').addEventListener('click', () => { state.logs = []; $('#logBox').textContent = ''; });
 
   window.api.onEvent((ev) => {
@@ -411,11 +501,13 @@ async function init() {
   bindEvents();
   const logs = await window.api.getLogs();
   logs.forEach(appendLog);
+  loadVersion();
   if (!cfg.role) {
     $('#roleScreen').classList.add('active');
     return;
   }
   enterRole(cfg.role);
+  autoCheckUpdate();
 }
 
 init();

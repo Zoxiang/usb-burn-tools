@@ -32,6 +32,9 @@
     useDetach: async (port) => request('/api/use/detach', { method: 'POST', body: { port } }),
     usePorts: async () => request('/api/use/ports', { method: 'POST' }),
     doctor: async () => request('/api/doctor', { method: 'POST' }),
+    getVersion: async () => request('/api/version'),
+    updateCheck: async () => request('/api/update/check'),
+    updateInstall: async () => request('/api/update', { method: 'POST' }),
     onEvent: (callback) => {
       let lastLogs = 0;
       let lastCode = '';

@@ -100,7 +100,21 @@ One binary serves both the CLI and a local web UI (browser). GUI and CLI share o
 - Cloudflare signaling is unauthenticated by design: a valid code is required to
   complete the direct handshake or forge the endpoint HMAC.
 
-## 9. Roadmap
+## 9. Update checks
+
+- Query `GET https://api.github.com/repos/Zoxiang/zusb-bridge/releases/latest`
+  and compare the tag with `CARGO_PKG_VERSION` (semver).
+- Select the platform asset (`zusb-bridge-linux-x86_64` or
+  `zusb-bridge-windows-x86_64.exe`), download it and the release's
+  `SHA256SUMS`, and verify SHA-256 before replacing the executable.
+- Replace the binary with an atomic rename; Windows keeps a `.old` copy until
+  the next start. The running process is not restarted automatically.
+- CI extracts the matching `CHANGELOG.md` section and publishes it as the
+  GitHub Release body, so every release has release notes.
+- Checks are cached for five minutes to stay below the unauthenticated GitHub
+  API rate limit.
+
+## 10. Roadmap
 
 - LAN discovery (UDP/mDNS).
 - Multiple simultaneous attach sessions.

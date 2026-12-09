@@ -252,3 +252,9 @@ main { padding: 20px; max-width: 1120px; margin: 0 auto; }
   .role-cards { flex-direction: column; }
   .grid.two { grid-template-columns: 1fr; }
 }
+
+#releaseNotes {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+}

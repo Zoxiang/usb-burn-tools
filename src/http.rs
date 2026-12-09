@@ -216,6 +216,43 @@ async fn api_use_ports(State(state): State<Shared>) -> Response {
     }
 }
 
+async fn api_version() -> Response {
+    ok(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+}
+
+async fn api_update_check() -> Response {
+    match crate::update::check().await {
+        Ok(update) => ok(json!({ "ok": true, "update": update })),
+        Err(error) => err(error),
+    }
+}
+
+async fn api_update_install() -> Response {
+    let update = match crate::update::check().await {
+        Ok(update) => update,
+        Err(error) => return err(error),
+    };
+    if !update.update_available {
+        return ok(json!({
+            "ok": true,
+            "updateAvailable": false,
+            "current": update.current,
+            "latest": update.latest,
+        }));
+    }
+    match crate::update::install(&update).await {
+        Ok(installed) => ok(json!({
+            "ok": true,
+            "updateAvailable": true,
+            "current": update.current,
+            "latest": update.latest,
+            "installed": installed,
+            "restartRequired": true,
+        })),
+        Err(error) => err(error),
+    }
+}
+
 async fn api_doctor(State(state): State<Shared>) -> Response {
     let state = state.lock().await;
     ok(json!({ "ok": true, "checks": state.doctor() }))
@@ -257,6 +294,9 @@ pub async fn serve(state: Shared, port: u16, open: bool) -> anyhow::Result<()> {
         .route("/api/use/attach", post(api_use_attach))
         .route("/api/use/detach", post(api_use_detach))
         .route("/api/use/ports", post(api_use_ports))
+        .route("/api/version", get(api_version))
+        .route("/api/update/check", get(api_update_check))
+        .route("/api/update", post(api_update_install))
         .route("/api/doctor", post(api_doctor))
         .route("/api/stop", post(api_stop))
         .with_state(state);

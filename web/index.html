@@ -156,6 +156,17 @@
           <span id="settingsResult" class="muted small"></span>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>版本与更新</h2>
+          <button class="btn small" id="btnCheckUpdate">检查更新</button>
+        </div>
+        <div id="versionInfo" class="muted small">当前版本：正在读取...</div>
+        <div id="updateResult" class="muted small">点击“检查更新”获取 GitHub 最新版本。</div>
+        <pre id="releaseNotes" class="mono muted hidden"></pre>
+        <button class="btn primary hidden" id="btnDoUpdate">更新到最新版本</button>
+      </div>
     </section>
 
     <section id="logsScreen" class="screen hidden">
