@@ -11,6 +11,10 @@ pub struct Config {
     pub listen_port: u16,
     #[serde(default)]
     pub access_address: String,
+    #[serde(default)]
+    pub signal_url: String,
+    #[serde(default)]
+    pub public_endpoint: String,
     #[serde(default = "default_usbip_exe")]
     pub usbip_exe: String,
     #[serde(default = "default_tunnel_port")]
@@ -32,6 +36,8 @@ impl Default for Config {
             role: String::new(),
             listen_port: default_listen_port(),
             access_address: String::new(),
+            signal_url: String::new(),
+            public_endpoint: String::new(),
             usbip_exe: default_usbip_exe(),
             tunnel_port: default_tunnel_port(),
             control_port: default_control_port(),

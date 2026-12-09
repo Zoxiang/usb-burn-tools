@@ -1,0 +1,18 @@
+name = "zusb-bridge-signal"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+# Signaling only: rendezvous + encrypted signal relay before the direct P2P
+# connection. No USB traffic passes through this Worker.
+
+[durable_objects]
+bindings = [
+  { name = "ROOMS", class_name = "Room" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["Room"]
+
+[observability]
+enabled = true

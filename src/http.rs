@@ -60,6 +60,8 @@ async fn api_config_get(State(state): State<Shared>) -> Response {
 
 async fn api_config_post(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
     let mut state = state.lock().await;
+    let old_signal_url = state.cfg.signal_url.clone();
+    let old_public_endpoint = state.cfg.public_endpoint.clone();
     if let Some(v) = body.get("role").and_then(|v| v.as_str()) {
         state.cfg.role = v.to_string();
     }
@@ -68,6 +70,12 @@ async fn api_config_post(State(state): State<Shared>, Json(body): Json<Value>) -
     }
     if let Some(v) = body.get("accessAddress").and_then(|v| v.as_str()) {
         state.cfg.access_address = v.to_string();
+    }
+    if let Some(v) = body.get("signalUrl").and_then(|v| v.as_str()) {
+        state.cfg.signal_url = v.to_string();
+    }
+    if let Some(v) = body.get("publicEndpoint").and_then(|v| v.as_str()) {
+        state.cfg.public_endpoint = v.to_string();
     }
     if let Some(v) = body.get("usbipExe").and_then(|v| v.as_str()) {
         state.cfg.usbip_exe = v.to_string();
@@ -80,6 +88,18 @@ async fn api_config_post(State(state): State<Shared>, Json(body): Json<Value>) -
     }
     if let Err(error) = crate::config::save(&state.cfg) {
         return err(error);
+    }
+    let signal_changed = state.cfg.signal_url != old_signal_url
+        || state.cfg.public_endpoint != old_public_endpoint;
+    if signal_changed && state.access.is_some() {
+        if let Some(signal) = state.signal.take() {
+            signal.close().await;
+        }
+        if let Err(error) = state.publish_signal().await {
+            return err(anyhow::anyhow!(
+                "Settings saved, but Cloudflare signaling registration failed: {error}"
+            ));
+        }
     }
     ok(json!({ "ok": true, "config": state.cfg }))
 }
@@ -141,10 +161,21 @@ async fn api_access_stop(State(state): State<Shared>) -> Response {
 }
 
 async fn api_use_pair(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
-    let address = body.get("address").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let address = body.get("address").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let signal_url = body
+        .get("signalUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let mut state = state.lock().await;
-    match state.pair(&address, &code).await {
+    let result = if signal_url.is_empty() {
+        state.pair(&address, &code).await
+    } else {
+        state.pair_signal(&signal_url, &code).await
+    };
+    match result {
         Ok(devices) => ok(json!({ "ok": true, "devices": devices })),
         Err(error) => err(error),
     }
@@ -215,6 +246,7 @@ pub async fn serve(state: Shared, port: u16, open: bool) -> anyhow::Result<()> {
         .route("/api/config", get(api_config_get).post(api_config_post))
         .route("/api/status", get(api_status))
         .route("/api/devices", get(api_devices))
+        .route("/api/access/devices", get(api_devices))
         .route("/api/logs", get(api_logs))
         .route("/api/access/start", post(api_access_start))
         .route("/api/access/refresh-code", post(api_access_refresh_code))

@@ -2,7 +2,7 @@ use crate::{
     client::DirectClient,
     config::Config,
     devices::{self, Device},
-    secure, server::DirectServer, tunnel,
+    secure, server::DirectServer, signaling::SignalingClient, tunnel,
 };
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,9 @@ pub struct Status {
     pub use_devices: Vec<Device>,
     pub access_address: String,
     pub tunnel_port: u16,
+    pub signal_url: String,
+    pub signal_state: String,
+    pub signal_endpoint: String,
 }
 
 pub struct AccessRuntime {
@@ -49,6 +52,7 @@ pub struct AppState {
     pub cfg: Config,
     pub access: Option<AccessRuntime>,
     pub client: Option<Arc<DirectClient>>,
+    pub signal: Option<Arc<SignalingClient>>,
     pub use_devices: Vec<Device>,
     pub paired: bool,
     pub logs: VecDeque<LogEntry>,
@@ -62,6 +66,17 @@ fn now() -> String {
         .unwrap_or_default();
     let secs = now.as_secs();
     format!("{:02}:{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60, secs % 60)
+}
+
+fn default_route_ip() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let addr = socket.local_addr().ok()?;
+    if addr.ip().is_loopback() {
+        None
+    } else {
+        Some(addr.ip().to_string())
+    }
 }
 
 fn parse_address(value: &str) -> (String, u16) {
@@ -81,6 +96,7 @@ impl AppState {
             cfg,
             access: None,
             client: None,
+            signal: None,
             use_devices: Vec::new(),
             paired: false,
             logs: VecDeque::new(),
@@ -124,6 +140,15 @@ impl AppState {
             use_devices: self.use_devices.clone(),
             access_address: self.cfg.access_address.clone(),
             tunnel_port: self.cfg.tunnel_port,
+            signal_url: self.cfg.signal_url.clone(),
+            signal_state: if self.signal.is_some() {
+                "connected".into()
+            } else if self.cfg.signal_url.trim().is_empty() {
+                "off".into()
+            } else {
+                "disconnected".into()
+            },
+            signal_endpoint: self.signal_endpoint(),
         }
     }
 
@@ -145,11 +170,16 @@ impl AppState {
         let server = DirectServer::start(port, code.clone(), device_state).await?;
         self.access = Some(AccessRuntime { code, port, server });
         self.log("info", format!("Access side listening on wss://0.0.0.0:{port}/ws"));
+        if !self.cfg.signal_url.trim().is_empty() {
+            if let Err(error) = self.publish_signal().await {
+                self.log("warn", format!("Cloudflare signaling unavailable: {error}"));
+            }
+        }
         Ok(self.status())
     }
 
     pub async fn refresh_code(&mut self) -> Result<String> {
-        let mut runtime = self
+        let runtime = self
             .access
             .take()
             .ok_or_else(|| anyhow!("Access side is not running"))?;
@@ -171,6 +201,14 @@ impl AppState {
             server,
         });
         self.log("info", format!("Pairing code refreshed: {code}"));
+        if let Some(signal) = self.signal.take() {
+            signal.close().await;
+        }
+        if !self.cfg.signal_url.trim().is_empty() {
+            if let Err(error) = self.publish_signal().await {
+                self.log("warn", format!("Cloudflare signaling unavailable: {error}"));
+            }
+        }
         Ok(code)
     }
 
@@ -207,6 +245,65 @@ impl AppState {
             format!("{} {busid}", if shared { "Shared" } else { "Unshared" }),
         );
         Ok(list)
+    }
+
+    pub fn signal_endpoint(&self) -> String {
+        let configured = self.cfg.public_endpoint.trim();
+        let value = if configured.is_empty() {
+            let ip = default_route_ip().unwrap_or_else(|| {
+                devices::local_addresses()
+                    .into_iter()
+                    .find(|ip| !ip.starts_with("169.254."))
+                    .unwrap_or_else(|| "127.0.0.1".to_string())
+            });
+            format!("{ip}:{}", self.cfg.listen_port)
+        } else {
+            configured.to_string()
+        };
+        value
+            .trim()
+            .trim_start_matches("wss://")
+            .trim_start_matches("ws://")
+            .trim_end_matches("/ws")
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    pub async fn publish_signal(&mut self) -> Result<()> {
+        let url = self.cfg.signal_url.trim().to_string();
+        if url.is_empty() {
+            return Ok(());
+        }
+        let endpoint = self.signal_endpoint();
+        let code = self
+            .access
+            .as_ref()
+            .map(|runtime| runtime.code.clone())
+            .ok_or_else(|| anyhow!("Access side is not running"))?;
+        let client = SignalingClient::connect_access(&url, &code, &endpoint).await?;
+        self.signal = Some(Arc::new(client));
+        self.log("info", format!("Registered with Cloudflare signaling: {endpoint}"));
+        Ok(())
+    }
+
+    pub async fn pair_signal(&mut self, url: &str, code: &str) -> Result<Vec<Device>> {
+        self.cfg.signal_url = url.to_string();
+        let _ = crate::config::save(&self.cfg);
+        let (signal, endpoint) = SignalingClient::connect_use(url, code).await?;
+        self.signal = Some(Arc::new(signal));
+        self.log("info", format!("Cloudflare signaling resolved access endpoint: {endpoint}"));
+        match self.pair(&endpoint, code).await {
+            Ok(devices) => {
+                let _ = crate::config::save(&self.cfg);
+                Ok(devices)
+            }
+            Err(error) => {
+                if let Some(signal) = self.signal.take() {
+                    signal.close().await;
+                }
+                Err(error)
+            }
+        }
     }
 
     pub async fn pair(&mut self, address: &str, code: &str) -> Result<Vec<Device>> {
@@ -404,6 +501,9 @@ impl AppState {
             client.close().await;
         }
         self.paired = false;
+        if let Some(signal) = self.signal.take() {
+            signal.close().await;
+        }
         if let Some(runtime) = self.access.take() {
             runtime.server.stop().await;
         }

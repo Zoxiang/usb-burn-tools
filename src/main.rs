@@ -4,6 +4,7 @@ mod control;
 mod devices;
 mod http;
 mod secure;
+mod signaling;
 mod server;
 mod state;
 mod tunnel;
@@ -33,13 +34,22 @@ enum Commands {
         unshare: Vec<String>,
         #[arg(long)]
         force: bool,
+        /// Optional Cloudflare signaling URL (publishes this access endpoint)
+        #[arg(long)]
+        signal_url: Option<String>,
+        /// Endpoint to publish instead of the auto-detected local IP:port
+        #[arg(long)]
+        public_endpoint: Option<String>,
     },
     /// Run the use side
     Use {
         #[arg(long)]
         pair: String,
         #[arg(long)]
-        host: String,
+        host: Option<String>,
+        /// Optional Cloudflare signaling URL (resolves the access endpoint by pairing code)
+        #[arg(long)]
+        signal_url: Option<String>,
         #[arg(long)]
         attach: Option<String>,
         #[arg(long)]
@@ -67,6 +77,21 @@ enum Commands {
     },
     Doctor,
     Stop,
+    /// Test a Cloudflare signaling deployment
+    Signal {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long)]
+        send: Option<String>,
+        #[arg(long, default_value_t = 15)]
+        wait: u64,
+    },
     /// Launch the local web UI (default when no command is given)
     Gui {
         #[arg(long, default_value_t = 8322)]
@@ -175,10 +200,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             share,
             unshare,
             force,
+            signal_url,
+            public_endpoint,
         } => {
             let mut cfg = config::load();
             cfg.listen_port = listen_port;
             cfg.role = "access".into();
+            if let Some(url) = signal_url {
+                cfg.signal_url = url;
+            }
+            if let Some(endpoint) = public_endpoint {
+                cfg.public_endpoint = endpoint;
+            }
             config::save(&cfg)?;
             let mut state = AppState::new(cfg.clone());
             let status = state.start_access().await?;
@@ -198,6 +231,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            if status.signal_state != "off" {
+                println!(
+                    "Cloudflare signaling: {} ({})",
+                    status.signal_state, status.signal_endpoint
+                );
+            }
             println!("Control API: http://127.0.0.1:{}", cfg.control_port);
             let shared = Arc::new(Mutex::new(state));
             http::serve(shared, cfg.control_port, false).await
@@ -205,15 +244,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Commands::Use {
             pair,
             host,
+            signal_url,
             attach,
             detach,
         } => {
             let mut cfg = config::load();
             cfg.role = "use".into();
+            let host = host.unwrap_or_default();
             cfg.access_address = host.clone();
+            if let Some(url) = signal_url.clone() {
+                cfg.signal_url = url.clone();
+            }
             config::save(&cfg)?;
             let mut state = AppState::new(cfg.clone());
-            let devices = state.pair(&host, &pair).await?;
+            let devices = if let Some(url) = signal_url {
+                state.pair_signal(&url, &pair).await?
+            } else {
+                state.pair(&host, &pair).await?
+            };
             println!(
                 "Paired; shared devices: {}",
                 devices
@@ -332,6 +380,50 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         .and_then(|c| c.as_str())
                         .unwrap_or("")
                 );
+            }
+            Ok(())
+        }
+        Commands::Signal {
+            url,
+            role,
+            code,
+            endpoint,
+            send,
+            wait,
+        } => {
+            let wait = std::time::Duration::from_secs(wait);
+            match role.to_lowercase().as_str() {
+                "access" => {
+                    let endpoint = endpoint.unwrap_or_else(|| "127.0.0.1:9443".to_string());
+                    let client = signaling::SignalingClient::connect_access(&url, &code, &endpoint).await?;
+                    println!("Registered endpoint: {endpoint}");
+                    if let Some(message) = send {
+                        let value: Value = serde_json::from_str(&message)?;
+                        let _ = tokio::time::timeout(wait, async {
+                            while !client.key_is_ready() {
+                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                            }
+                        })
+                        .await;
+                        client.send_signal(value).await?;
+                        println!("Sent signal");
+                    }
+                    tokio::time::sleep(wait).await;
+                    client.close().await;
+                }
+                "use" => {
+                    let (client, endpoint) = signaling::SignalingClient::connect_use(&url, &code).await?;
+                    println!("Resolved endpoint: {endpoint}");
+                    if let Some(message) = send {
+                        let value: Value = serde_json::from_str(&message)?;
+                        client.send_signal(value).await?;
+                        println!("Sent signal");
+                    }
+                    let value = tokio::time::timeout(wait, client.recv_signal()).await??;
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                    client.close().await;
+                }
+                _ => anyhow::bail!("role must be access or use"),
             }
             Ok(())
         }

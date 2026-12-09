@@ -25,6 +25,7 @@
       </button>
     </div>
     <p class="muted small">接入端需要 Linux（usbip 宿主）与 root；Windows 仅支持使用端（usbip-win）。两端都是 Linux 时可互换角色。</p>
+    <p class="muted small">可选：配置 Cloudflare 信令后，使用端只需配对码即可发现接入端地址；USB 数据始终走直连，不经过 Cloudflare。</p>
   </div>
 </div>
 
@@ -65,6 +66,7 @@
           <div id="accessAddress" class="address-code">未启动</div>
           <p class="muted small">使用端在「设备使用端」里填写此地址（IP:端口）与配对码。</p>
           <button class="btn small" id="btnCopyAddress">复制地址</button>
+          <p class="muted small" id="signalState">Cloudflare 信令：未配置</p>
         </div>
       </div>
 
@@ -94,7 +96,9 @@
     <section id="useScreen" class="screen hidden">
       <div class="card" id="pairCard">
         <div class="card-head"><h2>连接接入端</h2></div>
-        <label class="field-label">接入端地址（IP:端口）</label>
+        <label class="field-label">Cloudflare 信令 URL（可选）</label>
+        <input id="signalUrlInput" class="input" placeholder="https://zusb-bridge-signal.<account>.workers.dev">
+        <label class="field-label">接入端地址（IP:端口，使用信令时可留空）</label>
         <input id="accessAddressInput" class="input" placeholder="192.0.2.10:9443">
         <label class="field-label">配对码（8 位）</label>
         <div class="row">
@@ -141,6 +145,8 @@
         </label>
         <label>监听端口（接入端，默认 9443）<input id="cfgListenPort" type="number"></label>
         <label>接入端地址（使用端，IP:端口）<input id="cfgAccessAddress" placeholder="192.0.2.10:9443"></label>
+        <label>Cloudflare 信令 URL（可选）<input id="cfgSignalUrl" placeholder="https://zusb-bridge-signal.<account>.workers.dev"></label>
+        <label>对外发布地址（接入端，公网 IP:端口；留空自动检测）<input id="cfgPublicEndpoint" placeholder="203.0.113.10:9443"></label>
         <label>usbip.exe 路径（使用端）<input id="cfgUsbipExe"></label>
         <label>本地隧道端口（使用端，默认 3240）<input id="cfgTunnelPort" type="number"></label>
         <label>本地控制 API 端口（默认 8322，重启后生效）<input id="cfgControlPort" type="number"></label>

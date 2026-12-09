@@ -79,6 +79,8 @@ async function startAccess() {
     addresses: res.addresses,
     port: res.listenPort,
     devices: res.accessDevices || [],
+    signalState: res.signalState,
+    signalEndpoint: res.signalEndpoint,
   });
   setStatus(true, '接入端运行中');
   $('#accessStatus').textContent = '运行中';
@@ -88,8 +90,21 @@ async function startAccess() {
 function renderAccess(res) {
   $('#pairingCode').textContent = res.code || '--------';
   $('#accessAddress').textContent = accessAddressText(res.addresses, res.port);
+  renderSignalState(res.signalState, res.signalEndpoint);
   state.accessDevices = res.devices || state.accessDevices;
   renderAccessDevices();
+}
+
+function renderSignalState(signalState, signalEndpoint) {
+  const el = $('#signalState');
+  if (!el) return;
+  if (!signalState || signalState === 'off') {
+    el.textContent = 'Cloudflare 信令：未配置';
+    return;
+  }
+  const label = signalState === 'connected' ? '已注册' : '未连接';
+  el.textContent = 'Cloudflare 信令：' + label +
+    (signalEndpoint ? '（' + signalEndpoint + '）' : '');
 }
 
 function renderAccessDevices() {
@@ -151,12 +166,13 @@ async function toggleShare(d, cb) {
 
 async function pair() {
   const address = $('#accessAddressInput').value.trim();
+  const signalUrl = $('#signalUrlInput').value.trim();
   const code = $('#pairCodeInput').value.trim().toUpperCase();
-  if (!address) { toast('请填写接入端地址', 'error'); return; }
+  if (!address && !signalUrl) { toast('请填写接入端地址或 Cloudflare 信令 URL', 'error'); return; }
   if (!/^[A-Z0-9]{8}$/.test(code)) { toast('请输入 8 位配对码', 'error'); return; }
   $('#btnPair').disabled = true;
   $('#pairResult').textContent = '配对中...';
-  const res = await window.api.usePair(address, code);
+  const res = await window.api.usePair(address, code, signalUrl);
   $('#btnPair').disabled = false;
   if (!res.ok) {
     $('#pairResult').textContent = res.error;
@@ -168,7 +184,7 @@ async function pair() {
   state.useDevices = res.devices || [];
   renderUseDevices();
   $('#devicesCard').classList.remove('hidden');
-  $('#pairResult').textContent = '已配对';
+  $('#pairResult').textContent = signalUrl ? '已通过信令发现并直连' : '已配对';
   setStatus(true, '已连接（直连）');
   toast('配对成功');
 }
@@ -263,6 +279,8 @@ function fillSettings(cfg) {
   $('#cfgRole').value = cfg.role || '';
   $('#cfgListenPort').value = cfg.listenPort || 9443;
   $('#cfgAccessAddress').value = cfg.accessAddress || '';
+  $('#cfgSignalUrl').value = cfg.signalUrl || '';
+  $('#cfgPublicEndpoint').value = cfg.publicEndpoint || '';
   $('#cfgUsbipExe').value = cfg.usbipExe || '';
   $('#cfgTunnelPort').value = cfg.tunnelPort || 3240;
   $('#cfgControlPort').value = cfg.controlPort || 8322;
@@ -274,11 +292,14 @@ async function saveSettings() {
     role,
     listenPort: Number($('#cfgListenPort').value) || 9443,
     accessAddress: $('#cfgAccessAddress').value.trim(),
+    signalUrl: $('#cfgSignalUrl').value.trim(),
+    publicEndpoint: $('#cfgPublicEndpoint').value.trim(),
     usbipExe: $('#cfgUsbipExe').value.trim() || 'usbip.exe',
     tunnelPort: Number($('#cfgTunnelPort').value) || 3240,
     controlPort: Number($('#cfgControlPort').value) || 8322,
   });
   state.config = cfg;
+  $('#signalUrlInput').value = cfg.signalUrl || '';
   $('#settingsResult').textContent = '已保存';
   if (role !== state.role) {
     if (role) enterRole(role);
@@ -359,6 +380,7 @@ function bindEvents() {
       case 'status':
         if (ev.running) setStatus(true, state.role === 'access' ? '接入端运行中' : '已连接（直连）');
         else setStatus(false, '未启动');
+        if (ev.status) renderSignalState(ev.status.signalState, ev.status.signalEndpoint);
         break;
       case 'pairing-code':
         $('#pairingCode').textContent = ev.code;
@@ -384,6 +406,7 @@ async function init() {
   const cfg = await window.api.getConfig();
   state.config = cfg;
   fillSettings(cfg);
+  $('#signalUrlInput').value = cfg.signalUrl || '';
   bindEvents();
   const logs = await window.api.getLogs();
   logs.forEach(appendLog);

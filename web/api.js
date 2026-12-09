@@ -20,12 +20,12 @@
     getLogs: async () => (await request('/api/logs')).logs || [],
     accessStart: async () => request('/api/access/start', { method: 'POST' }),
     accessRefreshCode: async () => request('/api/access/refresh-code', { method: 'POST' }),
-    accessDevices: async () => request('/api/access/devices', { method: 'POST' }),
+    accessDevices: async () => request('/api/access/devices'),
     accessShare: async (busid, shared, force) =>
       request('/api/access/share', { method: 'POST', body: { busid, shared, force } }),
     accessStop: async () => request('/api/access/stop', { method: 'POST' }),
-    usePair: async (address, code) =>
-      request('/api/use/pair', { method: 'POST', body: { address, code } }),
+    usePair: async (address, code, signalUrl) =>
+      request('/api/use/pair', { method: 'POST', body: { address, code, signalUrl } }),
     useTestAccess: async (address) =>
       request('/api/use/test', { method: 'POST', body: { address } }),
     useAttach: async (busid) => request('/api/use/attach', { method: 'POST', body: { busid } }),
@@ -45,7 +45,7 @@
           const status = (await request('/api/status')).status || {};
           if (status.accessRunning !== lastRunning) {
             lastRunning = status.accessRunning;
-            callback({ type: 'status', running: !!status.accessRunning });
+            callback({ type: 'status', running: !!status.accessRunning, status });
           }
           if (status.pairingCode && status.pairingCode !== lastCode) {
             lastCode = status.pairingCode;

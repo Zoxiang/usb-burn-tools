@@ -23,14 +23,11 @@ struct ConnState {
     paired: bool,
     verified: bool,
     session_id: String,
+    key: Option<[u8; 32]>,
     channels: HashMap<u32, tokio::net::tcp::OwnedWriteHalf>,
 }
 
 pub struct DirectServer {
-    pub code: String,
-    pub port: u16,
-    pub fingerprint: String,
-    pub salt: String,
     pub devices: Arc<Mutex<Vec<Device>>>,
     shutdown: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
@@ -85,10 +82,6 @@ impl DirectServer {
         });
 
         Ok(Self {
-            code,
-            port,
-            fingerprint,
-            salt,
             devices,
             shutdown: shutdown_tx,
             task: Some(task),
@@ -148,7 +141,8 @@ async fn handle_connection(
                                 if state.paired {
                                     continue;
                                 }
-                                let expected = secure::hash_code(&code, &salt)?;
+                                let scrypt_base = secure::scrypt_base(&code, &salt)?;
+                                let expected = hex::encode(scrypt_base);
                                 let got = value.get("pairingHash").and_then(|v| v.as_str()).unwrap_or("");
                                 if got != expected {
                                     let _ = sink.send(Message::Text(
@@ -159,7 +153,8 @@ async fn handle_connection(
                                 let session_bytes = rand::random::<[u8; 8]>();
                                 state.paired = true;
                                 state.session_id = hex::encode(session_bytes);
-                                let key = secure::derive_key(&code, &salt, &state.session_id)?;
+                                let key = secure::derive_key_from_base(&scrypt_base, &state.session_id)?;
+                                state.key = Some(key);
                                 let server_hmac = secure::hmac_hex(&key, &format!("server:{fingerprint}"));
                                 let list = devices.lock().await.clone();
                                 let _ = sink.send(Message::Text(
@@ -175,7 +170,9 @@ async fn handle_connection(
                                 if !state.paired || state.verified {
                                     continue;
                                 }
-                                let key = secure::derive_key(&code, &salt, &state.session_id)?;
+                                let key = state
+                                    .key
+                                    .ok_or_else(|| anyhow!("session key missing"))?;
                                 let expected = secure::hmac_hex(&key, &format!("client:{fingerprint}"));
                                 let got = value.get("hmac").and_then(|v| v.as_str()).unwrap_or("");
                                 if got != expected {
@@ -279,8 +276,4 @@ async fn handle_connection(
     }
     let _ = sink.close().await;
     Ok(())
-}
-
-pub fn ensure_pairing_code(code: &str) -> Result<String> {
-    secure::normalize_code(code).map_err(|_| anyhow!("Invalid pairing code"))
 }

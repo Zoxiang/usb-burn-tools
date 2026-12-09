@@ -70,7 +70,6 @@ pub struct DirectClient {
     sink: Arc<Mutex<WsSink>>,
     events: Mutex<Option<mpsc::Receiver<ClientEvent>>>,
     pub fingerprint: String,
-    pub session_id: String,
     key: StdMutex<Option<[u8; 32]>>,
 }
 
@@ -131,7 +130,6 @@ impl DirectClient {
             sink: Arc::new(Mutex::new(sink)),
             events: Mutex::new(Some(rx)),
             fingerprint,
-            session_id: String::new(),
             key: StdMutex::new(None),
         })
     }
@@ -169,14 +167,12 @@ impl DirectClient {
         let code = secure::normalize_code(code)?;
         self.send_json(serde_json::json!({ "type": "hello" })).await?;
 
-        let mut salt = String::new();
-        loop {
+        let salt = loop {
             match self.recv().await {
                 ClientEvent::Control(v) => {
                     match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                         "hello_ack" => {
-                            salt = v.get("codeSalt").and_then(|s| s.as_str()).unwrap_or("").to_string();
-                            break;
+                            break v.get("codeSalt").and_then(|s| s.as_str()).unwrap_or("").to_string();
                         }
                         "error" => {
                             let message = v.get("message").and_then(|m| m.as_str()).unwrap_or("Handshake failed").to_string();
@@ -188,22 +184,19 @@ impl DirectClient {
                 ClientEvent::Closed => bail!("Connection closed during handshake"),
                 _ => {}
             }
-        }
+        };
         if salt.is_empty() {
             bail!("Server did not provide a pairing salt");
         }
 
-        let hash = secure::hash_code(&code, &salt)?;
+        let scrypt_base = secure::scrypt_base(&code, &salt)?;
+        let hash = hex::encode(scrypt_base);
         self.send_json(serde_json::json!({ "type": "pair", "pairingHash": hash })).await?;
 
-        let mut paired: Option<serde_json::Value> = None;
-        loop {
+        let paired = loop {
             match self.recv().await {
                 ClientEvent::Control(v) => match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                    "paired" => {
-                        paired = Some(v);
-                        break;
-                    }
+                    "paired" => break v,
                     "error" => {
                         let message = v.get("message").and_then(|m| m.as_str()).unwrap_or("Pairing failed").to_string();
                         bail!("{}", message)
@@ -213,8 +206,7 @@ impl DirectClient {
                 ClientEvent::Closed => bail!("Connection closed during pairing"),
                 _ => {}
             }
-        }
-        let paired = paired.ok_or_else(|| anyhow!("Pairing failed"))?;
+        };
         let session_id = paired
             .get("sessionId")
             .and_then(|s| s.as_str())
@@ -223,7 +215,7 @@ impl DirectClient {
         if session_id.is_empty() {
             bail!("Server did not provide a session id");
         }
-        let key = secure::derive_key(&code, &salt, &session_id)?;
+        let key = secure::derive_key_from_base(&scrypt_base, &session_id)?;
         let expected = secure::hmac_hex(&key, &format!("server:{}", self.fingerprint));
         let got = paired.get("serverHmac").and_then(|h| h.as_str()).unwrap_or("");
         if got != expected {
@@ -251,9 +243,6 @@ impl DirectClient {
         }
 
         *self.key.lock().unwrap() = Some(key);
-        // session_id is stored in a separate field; keep it via unsafe? Use interior mutability.
-        // For simplicity, the caller stores it.
-        let _ = session_id;
         let devices = paired
             .get("devices")
             .cloned()
