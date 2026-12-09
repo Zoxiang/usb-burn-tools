@@ -39,7 +39,7 @@ pub fn derive_key(code: &str, salt: &str, session_id: &str) -> Result<[u8; 32]> 
     scrypt(code.as_bytes(), salt.as_bytes(), &params, &mut base).map_err(|e| anyhow!("{e}"))?;
     let hk = Hkdf::<Sha256>::new(Some(session_id.as_bytes()), &base);
     let mut okm = [0u8; 32];
-    hk.expand(b"usb-burn-signal-v1", &mut okm).map_err(|e| anyhow!("{e}"))?;
+    hk.expand(b"zusb-bridge-signal-v1", &mut okm).map_err(|e| anyhow!("{e}"))?;
     Ok(okm)
 }
 

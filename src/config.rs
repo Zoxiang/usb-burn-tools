@@ -41,21 +41,28 @@ fn home_dir() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn base_dir() -> PathBuf {
+    if cfg!(windows) {
+        std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| home_dir().join("AppData/Roaming"))
+    } else {
+        std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home_dir().join(".config"))
+    }
+}
+
 fn config_path() -> PathBuf {
     if let Ok(path) = std::env::var("USB_BURN_CONFIG") {
         return PathBuf::from(path);
     }
-    if cfg!(windows) {
-        let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| home_dir().join("AppData/Roaming"));
-        base.join("usb-burn-tools").join("rust.json")
-    } else {
-        let base = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home_dir().join(".config"));
-        base.join("usb-burn-tools").join("rust.json")
-    }
+    base_dir().join("zusb-bridge").join("config.json")
+}
+
+fn legacy_config_path() -> PathBuf {
+    base_dir().join("usb-burn-tools").join("rust.json")
 }
 
 pub fn load() -> Config {
     fs::read_to_string(config_path())
+        .or_else(|_| fs::read_to_string(legacy_config_path()))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()

@@ -17,9 +17,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from an Ubuntu 
 - **Mutual authentication**: both sides HMAC the TLS certificate fingerprint with a code-derived key; a MITM presenting a different certificate fails.
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 
-## Downloads (v1.0.1)
+## Downloads (v1.0.2)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.0.1
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.0.2
 
 | Platform | File | Notes |
 |---|---|---|

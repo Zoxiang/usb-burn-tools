@@ -38,7 +38,7 @@ pub struct DirectServer {
 
 impl DirectServer {
     pub async fn start(port: u16, code: String, devices: Arc<Mutex<Vec<Device>>>) -> Result<Self> {
-        let certified = rcgen::generate_simple_self_signed(vec!["usb-burn".to_string()])?;
+        let certified = rcgen::generate_simple_self_signed(vec!["zusb-bridge".to_string()])?;
         let cert_der = certified.cert.der().clone();
         let key_der = PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
         let fingerprint = secure::sha256_hex(cert_der.as_ref());
