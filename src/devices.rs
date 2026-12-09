@@ -498,6 +498,9 @@ fn export_windows(busid: &str, force: bool) -> Result<Vec<Device>> {
             }
         );
     }
+    if text.to_ascii_lowercase().contains("reboot") {
+        bail!("usbipd bind succeeded, but Windows requires a reboot before the device is exported. Reboot and retry.");
+    }
     thread::sleep(Duration::from_millis(500));
     invalidate_device_cache();
     Ok(list_devices())
@@ -570,6 +573,9 @@ fn unexport_windows(busid: &str) -> Result<Vec<Device>> {
             "usbipd unbind failed (device may be in use): {}",
             if text.is_empty() { "no output".to_string() } else { text }
         );
+    }
+    if text.to_ascii_lowercase().contains("reboot") {
+        bail!("usbipd unbind succeeded, but Windows requires a reboot to finish restoring the device driver.");
     }
     invalidate_device_cache();
     Ok(list_devices())

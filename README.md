@@ -2,7 +2,7 @@
 
 Client-only USB over IP for remote flashing. Forward USB devices from a Linux or Windows access machine to a Linux or Windows use machine so vendor flashing tools recognize them as if they were plugged in locally.
 
-**No relay for USB data. No daemon.** The access-side client listens directly; the use-side client connects by `IP:port` and an 8-character pairing code. An optional **Cloudflare signaling** service can handle the pre-connection rendezvous so the use side only needs the pairing code.
+**No relay for USB data.** The access side uses the local USB/IP host (`usbipd` on Linux, `usbipd-win` on Windows) and listens directly; the use side connects by `IP:port` and an 8-character pairing code. An optional **Cloudflare signaling** service can handle the pre-connection rendezvous so the use side only needs the pairing code.
 
 ```
 [Access client: Linux or Windows]          [Use client: Linux or Windows]
