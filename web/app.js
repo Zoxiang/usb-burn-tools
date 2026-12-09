@@ -135,6 +135,7 @@ function renderAccessDevices() {
     cls.innerHTML = '<span class="chip class">' + escapeHtml(d.className || d.class || '-') + '</span>';
     const st = document.createElement('td');
     st.innerHTML = d.exported ? '<span class="chip on">已共享</span>' : '<span class="chip off">未共享</span>';
+    if (d.warning) st.title = d.warning;
 
     tr.append(share, name, busid, vidpid, cls, st);
     tbody.appendChild(tr);

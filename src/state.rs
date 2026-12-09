@@ -243,6 +243,13 @@ impl AppState {
             let shared: Vec<Device> = list.iter().filter(|d| d.exported).cloned().collect();
             *access.server.devices.lock().await = shared;
         }
+        if let Some(warning) = list
+            .iter()
+            .find(|device| device.busid == busid && !device.warning.is_empty())
+            .map(|device| device.warning.clone())
+        {
+            self.log("warn", warning);
+        }
         self.log(
             "info",
             format!("{} {busid}", if shared { "Shared" } else { "Unshared" }),

@@ -27,6 +27,8 @@ pub struct Device {
     pub speed: String,
     pub driver: String,
     pub exported: bool,
+    #[serde(default)]
+    pub warning: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -138,6 +140,7 @@ fn list_linux() -> Vec<Device> {
             speed: read_prop(&name, "speed"),
             exported: driver == "usbip-host",
             driver,
+            warning: String::new(),
         });
     }
     devices.sort_by(|a, b| a.busid.cmp(&b.busid));
@@ -219,6 +222,7 @@ pub fn parse_usbipd_list(output: &str) -> Vec<Device> {
             speed: String::new(),
             driver: String::new(),
             exported: shared,
+            warning: String::new(),
         });
     }
     devices.sort_by(|a, b| a.busid.cmp(&b.busid));
@@ -498,12 +502,18 @@ fn export_windows(busid: &str, force: bool) -> Result<Vec<Device>> {
             }
         );
     }
-    if text.to_ascii_lowercase().contains("reboot") {
-        bail!("usbipd bind succeeded, but Windows requires a reboot before the device is exported. Reboot and retry.");
-    }
+    let reboot_warning = text.to_ascii_lowercase().contains("reboot");
     thread::sleep(Duration::from_millis(500));
     invalidate_device_cache();
-    Ok(list_devices())
+    let mut after = list_devices();
+    if reboot_warning {
+        if let Some(device) = after.iter_mut().find(|device| device.busid == busid) {
+            device.warning =
+                "usbipd reports that a Windows reboot may be required before the change takes effect"
+                    .into();
+        }
+    }
+    Ok(after)
 }
 
 pub fn unexport_device(busid: &str) -> Result<Vec<Device>> {
@@ -574,11 +584,17 @@ fn unexport_windows(busid: &str) -> Result<Vec<Device>> {
             if text.is_empty() { "no output".to_string() } else { text }
         );
     }
-    if text.to_ascii_lowercase().contains("reboot") {
-        bail!("usbipd unbind succeeded, but Windows requires a reboot to finish restoring the device driver.");
-    }
+    let reboot_warning = text.to_ascii_lowercase().contains("reboot");
     invalidate_device_cache();
-    Ok(list_devices())
+    let mut after = list_devices();
+    if reboot_warning {
+        if let Some(device) = after.iter_mut().find(|device| device.busid == busid) {
+            device.warning =
+                "usbipd reports that a Windows reboot may be required to finish restoring the device driver"
+                    .into();
+        }
+    }
+    Ok(after)
 }
 
 pub fn local_addresses() -> Vec<String> {
