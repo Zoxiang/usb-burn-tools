@@ -134,6 +134,15 @@ pub fn device_holders(busid: &str) -> Vec<Holder> {
     holders
 }
 
+pub fn vhci_loaded() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    fs::read_to_string("/proc/modules")
+        .map(|s| s.lines().any(|l| l.starts_with("vhci_hcd")))
+        .unwrap_or(false)
+}
+
 pub fn usbipd_running() -> bool {
     TcpStream::connect_timeout(&"127.0.0.1:3240".parse().unwrap(), Duration::from_millis(800)).is_ok()
 }

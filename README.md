@@ -17,14 +17,33 @@ Client-only USB over IP for remote flashing. Forward USB devices from an Ubuntu 
 - **Mutual authentication**: both sides HMAC the TLS certificate fingerprint with a code-derived key; a MITM presenting a different certificate fails.
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 
-## Downloads (v1.0.2)
+## Downloads (v1.0.3)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.0.2
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.0.3
 
 | Platform | File | Notes |
 |---|---|---|
 | Linux x86_64 (access side) | `zusb-bridge-linux-x86_64` | Run as root (`sudo -E`) |
 | Windows x64 (use side) | `zusb-bridge-windows-x86_64.exe` | Run as administrator for attach |
+
+## Platform support
+
+| Access side (shares devices) | Use side (connects devices) |
+|---|---|
+| **Linux** (root, `usbip` + `usbipd`) | **Linux** (`usbip` client + `vhci_hcd`), **Windows** ([usbip-win](https://github.com/cezanne/usbip-win/releases)) |
+| **Windows** | Not supported as an access side: Windows has no USB/IP host driver (usbip-win is a client only) |
+
+Both ends can be Ubuntu, or one Ubuntu and one Windows (Ubuntu as access, Windows as use).
+Two Windows machines cannot form a pair because neither can export devices.
+
+### Linux use side
+
+```bash
+sudo apt install -y linux-tools-generic linux-tools-common hwdata
+sudo modprobe vhci-hcd
+```
+
+Then run `zusb-bridge use --pair CODE --host IP:9443 --attach 1-1`.
 
 ## Quick start
 

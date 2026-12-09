@@ -22,7 +22,9 @@ pub struct Config {
 fn default_listen_port() -> u16 { 9443 }
 fn default_tunnel_port() -> u16 { 3240 }
 fn default_control_port() -> u16 { 8322 }
-fn default_usbip_exe() -> String { "usbip.exe".to_string() }
+fn default_usbip_exe() -> String {
+    if cfg!(windows) { "usbip.exe".to_string() } else { "usbip".to_string() }
+}
 
 impl Default for Config {
     fn default() -> Self {

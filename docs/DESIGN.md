@@ -53,7 +53,9 @@ One binary serves both the CLI and a local web UI (browser). GUI and CLI share o
 
 - No NAT traversal: internet use requires port forwarding or a VPN.
 - Linux access side must run as root for `usbip bind`.
+- Linux use side requires the `usbip` client and `vhci_hcd`.
 - Windows use side requires the usbip-win kernel driver and administrator rights for attach.
+- Windows cannot be an access side (no USB/IP host driver).
 - One tunnel/attach per pairing session; re-pair to reset.
 
 ## 8. Roadmap

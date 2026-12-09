@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, process::Command, sync::Arc};
+use std::{collections::VecDeque, process::Command, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +131,9 @@ impl AppState {
         if self.access.is_some() {
             return Ok(self.status());
         }
+        if !cfg!(target_os = "linux") {
+            bail!("Access side requires Linux (usbip host). Windows supports the use side only.");
+        }
         let port = self.cfg.listen_port;
         tokio::task::spawn_blocking(devices::ensure_usbipd)
             .await
@@ -232,9 +235,28 @@ impl AppState {
         Ok(format!("{host}:{port}"))
     }
 
+    fn usbip_exe(&self) -> String {
+        if cfg!(windows) {
+            self.cfg.usbip_exe.clone()
+        } else if self.cfg.usbip_exe.is_empty() || self.cfg.usbip_exe == "usbip.exe" {
+            "usbip".to_string()
+        } else {
+            self.cfg.usbip_exe.clone()
+        }
+    }
+
     pub async fn attach(&mut self, busid: &str) -> Result<()> {
         if self.tunnel_running {
             bail!("A tunnel is already running; detach or re-pair first");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if !devices::vhci_loaded() && devices::is_root() {
+                let _ = Command::new("modprobe").arg("vhci-hcd").status();
+            }
+            if !devices::vhci_loaded() {
+                bail!("vhci_hcd is not loaded; run: sudo modprobe vhci-hcd");
+            }
         }
         let client = self
             .client
@@ -242,18 +264,43 @@ impl AppState {
             .ok_or_else(|| anyhow!("Pair with the access side first"))?;
         let port = self.cfg.tunnel_port;
         let busid = busid.to_string();
+        let busid_task = busid.clone();
         let handle = tokio::spawn(async move {
-            if let Err(err) = tunnel::run_tunnel(client, port, busid).await {
+            if let Err(err) = tunnel::run_tunnel(client, port, busid_task).await {
                 eprintln!("[tunnel] {err}");
             }
         });
         self.tunnel_task = Some(handle);
         self.tunnel_running = true;
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let exe = self.usbip_exe();
+        let output = Command::new(&exe)
+            .args(["attach", "-r", "127.0.0.1", "-b", &busid])
+            .output()?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .trim()
+        .to_string();
+        if !output.status.success() {
+            if let Some(task) = self.tunnel_task.take() {
+                task.abort();
+            }
+            self.tunnel_running = false;
+            if text.is_empty() {
+                bail!("usbip attach failed ({exe})");
+            }
+            bail!(text);
+        }
+        self.log("info", format!("Attached {busid}"));
         Ok(())
     }
 
     pub async fn detach(&mut self, port: &str) -> Result<String> {
-        let output = Command::new(&self.cfg.usbip_exe)
+        let output = Command::new(self.usbip_exe())
             .args(["detach", "-p", port])
             .output()?;
         let text = format!(
@@ -274,7 +321,7 @@ impl AppState {
     }
 
     pub fn ports(&self) -> Result<String> {
-        let output = Command::new(&self.cfg.usbip_exe).arg("port").output()?;
+        let output = Command::new(self.usbip_exe()).arg("port").output()?;
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -317,7 +364,23 @@ impl AppState {
                 status: if self.access.is_some() { "ok" } else { "warn" }.into(),
                 detail: format!("wss://0.0.0.0:{}/ws", self.cfg.listen_port),
             });
+            let has_usbip = Command::new("usbip").arg("version").output().is_ok();
+            checks.push(Check {
+                name: "usbip client".into(),
+                status: if has_usbip { "ok" } else { "fail" }.into(),
+                detail: if has_usbip { "available".into() } else { "install linux-tools-generic".into() },
+            });
+            checks.push(Check {
+                name: "vhci_hcd".into(),
+                status: if devices::vhci_loaded() { "ok" } else { "warn" }.into(),
+                detail: if devices::vhci_loaded() { "loaded".into() } else { "run: sudo modprobe vhci-hcd".into() },
+            });
         } else {
+            checks.push(Check {
+                name: "access side".into(),
+                status: "fail".into(),
+                detail: "Windows cannot be an access side (no usbip host driver); use the use-side role".into(),
+            });
             checks.push(Check {
                 name: "usbip.exe".into(),
                 status: "warn".into(),
