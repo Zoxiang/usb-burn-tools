@@ -1,0 +1,350 @@
+mod client;
+mod config;
+mod control;
+mod devices;
+mod http;
+mod secure;
+mod server;
+mod state;
+mod tunnel;
+
+use clap::{Parser, Subcommand};
+use serde_json::Value;
+use state::AppState;
+use std::{process::exit, sync::Arc};
+use tokio::sync::Mutex;
+
+#[derive(Parser)]
+#[command(name = "zusb-bridge", about = "Client-only USB over IP (direct P2P)")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run the access side and serve the local UI/API
+    Access {
+        #[arg(long, default_value_t = 9443)]
+        listen_port: u16,
+        #[arg(long)]
+        share: Vec<String>,
+        #[arg(long)]
+        unshare: Vec<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Run the use side
+    Use {
+        #[arg(long)]
+        pair: String,
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        attach: Option<String>,
+        #[arg(long)]
+        detach: Option<String>,
+    },
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    Share {
+        busids: Vec<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    Unshare {
+        busids: Vec<String>,
+    },
+    Code {
+        #[arg(long)]
+        refresh: bool,
+    },
+    Doctor,
+    Stop,
+    /// Launch the local web UI (default when no command is given)
+    Gui {
+        #[arg(long, default_value_t = 8322)]
+        port: u16,
+        #[arg(long)]
+        no_browser: bool,
+    },
+}
+
+fn print_devices(devices: &[devices::Device]) {
+    if devices.is_empty() {
+        println!("No devices found");
+        return;
+    }
+    println!("{:<10} {:<11} {:<16} {:<6} {}", "BUSID", "VID:PID", "CLASS", "SHARED", "DEVICE");
+    for d in devices {
+        println!(
+            "{:<10} {:<11} {:<16} {:<6} {} {}",
+            d.busid,
+            format!("{}:{}", d.vid, d.pid),
+            d.class_name,
+            if d.exported { "yes" } else { "no" },
+            d.vendor,
+            d.product
+        );
+    }
+}
+
+fn print_status(status: &state::Status) {
+    println!("Role: {}", if status.role.is_empty() { "(none)" } else { &status.role });
+    if status.access_running {
+        println!("Pairing code: {}", status.pairing_code);
+        println!("Listen: wss://0.0.0.0:{}/ws", status.listen_port);
+        println!(
+            "Addresses: {}",
+            status
+                .addresses
+                .iter()
+                .map(|ip| format!("{ip}:{}", status.listen_port))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "Shared: {}",
+            status
+                .shared
+                .iter()
+                .map(|d| d.busid.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if status.use_paired {
+        println!("Access side: {}", status.access_address);
+        println!(
+            "Devices: {}",
+            status
+                .use_devices
+                .iter()
+                .map(|d| d.busid.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+}
+
+fn print_checks(checks: &[state::Check]) {
+    for check in checks {
+        let icon = match check.status.as_str() {
+            "ok" => "✓",
+            "warn" => "!",
+            _ => "✕",
+        };
+        println!("{icon} {}: {}", check.name, check.detail);
+    }
+}
+
+fn split_busids(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    let result = run(cli).await;
+    if let Err(error) = result {
+        eprintln!("Error: {error:#}");
+        exit(1);
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
+    let command = cli.command.unwrap_or(Commands::Gui {
+        port: 0,
+        no_browser: false,
+    });
+
+    match command {
+        Commands::Access {
+            listen_port,
+            share,
+            unshare,
+            force,
+        } => {
+            let mut cfg = config::load();
+            cfg.listen_port = listen_port;
+            cfg.role = "access".into();
+            config::save(&cfg)?;
+            let mut state = AppState::new(cfg.clone());
+            let status = state.start_access().await?;
+            for busid in split_busids(&share) {
+                state.set_shared(&busid, true, force).await?;
+            }
+            for busid in split_busids(&unshare) {
+                state.set_shared(&busid, false, false).await?;
+            }
+            println!("Pairing code: {}", status.pairing_code);
+            println!(
+                "Access side: {}",
+                status
+                    .addresses
+                    .iter()
+                    .map(|ip| format!("{ip}:{}", status.listen_port))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            println!("Control API: http://127.0.0.1:{}", cfg.control_port);
+            let shared = Arc::new(Mutex::new(state));
+            http::serve(shared, cfg.control_port, false).await
+        }
+        Commands::Use {
+            pair,
+            host,
+            attach,
+            detach,
+        } => {
+            let mut cfg = config::load();
+            cfg.role = "use".into();
+            cfg.access_address = host.clone();
+            config::save(&cfg)?;
+            let mut state = AppState::new(cfg.clone());
+            let devices = state.pair(&host, &pair).await?;
+            println!(
+                "Paired; shared devices: {}",
+                devices
+                    .iter()
+                    .map(|d| d.busid.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if let Some(busid) = attach {
+                state.attach(&busid).await?;
+                println!("Attached {busid}");
+            }
+            if let Some(port) = detach {
+                state.detach(&port).await?;
+                println!("Detached port {port}");
+            }
+            println!("Control API: http://127.0.0.1:{}", cfg.control_port);
+            let shared = Arc::new(Mutex::new(state));
+            http::serve(shared, cfg.control_port, false).await
+        }
+        Commands::Gui { port, no_browser } => {
+            let cfg = config::load();
+            let port = if port == 0 { cfg.control_port } else { port };
+            let shared = Arc::new(Mutex::new(AppState::new(cfg)));
+            http::serve(shared, port, !no_browser).await
+        }
+        Commands::List { json } => {
+            let cfg = config::load();
+            let value = control::request(cfg.control_port, "GET", "/api/devices", None).await;
+            let devices = match value {
+                Ok(value) => value
+                    .get("devices")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<Vec<devices::Device>>(v).ok())
+                    .unwrap_or_default(),
+                Err(_) => {
+                    let mut state = AppState::new(cfg);
+                    state.list_access_devices().await?
+                }
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&devices)?);
+            } else {
+                print_devices(&devices);
+            }
+            Ok(())
+        }
+        Commands::Status { json } => {
+            let cfg = config::load();
+            let value = control::request(cfg.control_port, "GET", "/api/status", None).await;
+            match value {
+                Ok(value) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&value)?);
+                    } else if let Some(status) = value.get("status") {
+                        let status: state::Status = serde_json::from_value(status.clone())?;
+                        print_status(&status);
+                    }
+                }
+                Err(_) => {
+                    let state = AppState::new(cfg);
+                    let status = state.status();
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&status)?);
+                    } else {
+                        print_status(&status);
+                    }
+                }
+            }
+            Ok(())
+        }
+        Commands::Share { busids, force } => {
+            let cfg = config::load();
+            let mut result = Vec::new();
+            for busid in busids {
+                let value = control::request(
+                    cfg.control_port,
+                    "POST",
+                    "/api/access/share",
+                    Some(serde_json::json!({ "busid": busid, "shared": true, "force": force })),
+                )
+                .await?;
+                result.push(value);
+            }
+            println!("{}", serde_json::to_string_pretty(&Value::Array(result))?);
+            Ok(())
+        }
+        Commands::Unshare { busids } => {
+            let cfg = config::load();
+            let mut result = Vec::new();
+            for busid in busids {
+                let value = control::request(
+                    cfg.control_port,
+                    "POST",
+                    "/api/access/share",
+                    Some(serde_json::json!({ "busid": busid, "shared": false })),
+                )
+                .await?;
+                result.push(value);
+            }
+            println!("{}", serde_json::to_string_pretty(&Value::Array(result))?);
+            Ok(())
+        }
+        Commands::Code { refresh } => {
+            let cfg = config::load();
+            if refresh {
+                let value = control::request(cfg.control_port, "POST", "/api/access/refresh-code", None).await?;
+                println!("{}", value.get("code").and_then(|c| c.as_str()).unwrap_or(""));
+            } else {
+                let value = control::request(cfg.control_port, "GET", "/api/status", None).await?;
+                println!(
+                    "{}",
+                    value
+                        .get("status")
+                        .and_then(|s| s.get("pairing_code"))
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("")
+                );
+            }
+            Ok(())
+        }
+        Commands::Doctor => {
+            let state = AppState::new(config::load());
+            print_checks(&state.doctor());
+            Ok(())
+        }
+        Commands::Stop => {
+            let cfg = config::load();
+            control::request(cfg.control_port, "POST", "/api/stop", None).await?;
+            println!("Stopped");
+            Ok(())
+        }
+    }
+}

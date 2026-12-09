@@ -1,0 +1,6 @@
+/target/
+/dist/
+*.AppImage
+*.zip
+__pycache__/
+*.pyc

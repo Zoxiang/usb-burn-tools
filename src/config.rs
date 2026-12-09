@@ -1,0 +1,71 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default = "default_listen_port")]
+    pub listen_port: u16,
+    #[serde(default)]
+    pub access_address: String,
+    #[serde(default = "default_usbip_exe")]
+    pub usbip_exe: String,
+    #[serde(default = "default_tunnel_port")]
+    pub tunnel_port: u16,
+    #[serde(default = "default_control_port")]
+    pub control_port: u16,
+}
+
+fn default_listen_port() -> u16 { 9443 }
+fn default_tunnel_port() -> u16 { 3240 }
+fn default_control_port() -> u16 { 8322 }
+fn default_usbip_exe() -> String { "usbip.exe".to_string() }
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            role: String::new(),
+            listen_port: default_listen_port(),
+            access_address: String::new(),
+            usbip_exe: default_usbip_exe(),
+            tunnel_port: default_tunnel_port(),
+            control_port: default_control_port(),
+        }
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn config_path() -> PathBuf {
+    if let Ok(path) = std::env::var("USB_BURN_CONFIG") {
+        return PathBuf::from(path);
+    }
+    if cfg!(windows) {
+        let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| home_dir().join("AppData/Roaming"));
+        base.join("usb-burn-tools").join("rust.json")
+    } else {
+        let base = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home_dir().join(".config"));
+        base.join("usb-burn-tools").join("rust.json")
+    }
+}
+
+pub fn load() -> Config {
+    fs::read_to_string(config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(cfg: &Config) -> Result<()> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, serde_json::to_string_pretty(cfg)?)?;
+    Ok(())
+}

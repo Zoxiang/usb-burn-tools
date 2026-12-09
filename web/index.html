@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>USB Burn</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="roleScreen" class="screen active">
+  <div class="role-wrap">
+    <h1>USB Burn</h1>
+    <p class="muted">选择这台机器的角色，之后可在设置中切换</p>
+    <div class="role-cards">
+      <button class="role-card" id="btnRoleAccess">
+        <div class="role-icon">A</div>
+        <h2>设备接入端</h2>
+        <p>设备插在这台机器。启动后生成 8 位配对码，并监听一个直连端口。</p>
+      </button>
+      <button class="role-card" id="btnRoleUse">
+        <div class="role-icon">U</div>
+        <h2>设备使用端</h2>
+        <p>烧录工具在这台机器。填入接入端地址与配对码，直连并连接设备。</p>
+      </button>
+    </div>
+    <p class="muted small">接入端需要 Linux + root（usbip bind），并运行 usbipd；使用端需要 usbip-win 驱动。</p>
+  </div>
+</div>
+
+<div id="appShell" class="hidden">
+  <header class="topbar">
+    <div class="brand">USB Burn <span class="tag">P2P</span></div>
+    <div class="top-right">
+      <span id="statusDot" class="dot"></span>
+      <span id="statusText">未启动</span>
+      <button class="btn small" data-screen="logsScreen">日志</button>
+      <button class="btn small" data-screen="settingsScreen">设置</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab" data-screen="accessScreen" id="tabAccess">接入端</button>
+    <button class="tab" data-screen="useScreen" id="tabUse">使用端</button>
+    <button class="tab" data-screen="logsScreen">日志</button>
+    <button class="tab" data-screen="settingsScreen">设置</button>
+  </nav>
+
+  <main>
+    <section id="accessScreen" class="screen">
+      <div class="grid two">
+        <div class="card">
+          <div class="card-head">
+            <h2>配对码</h2>
+            <div class="actions">
+              <button class="btn small" id="btnCopyCode">复制</button>
+              <button class="btn small" id="btnRefreshCode">刷新</button>
+            </div>
+          </div>
+          <div id="pairingCode" class="pairing-code">--------</div>
+          <p class="muted small">使用端输入此码配对；刷新后旧码立即失效。</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>接入端地址</h2></div>
+          <div id="accessAddress" class="address-code">未启动</div>
+          <p class="muted small">使用端在「设备使用端」里填写此地址（IP:端口）与配对码。</p>
+          <button class="btn small" id="btnCopyAddress">复制地址</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>共享设备</h2>
+          <div class="actions">
+            <button class="btn small" id="btnAccessRefresh">刷新列表</button>
+          </div>
+        </div>
+        <table class="table">
+          <thead>
+            <tr><th>共享</th><th>设备</th><th>BusId</th><th>VID:PID</th><th>类型</th><th>状态</th></tr>
+          </thead>
+          <tbody id="accessDeviceRows"></tbody>
+        </table>
+        <div id="accessEmpty" class="empty hidden">没有发现 USB 设备</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>状态</h2></div>
+        <div id="accessStatus" class="muted">未启动</div>
+        <div class="muted small" id="accessHint"></div>
+      </div>
+    </section>
+
+    <section id="useScreen" class="screen hidden">
+      <div class="card" id="pairCard">
+        <div class="card-head"><h2>连接接入端</h2></div>
+        <label class="field-label">接入端地址（IP:端口）</label>
+        <input id="accessAddressInput" class="input" placeholder="192.0.2.10:9443">
+        <label class="field-label">配对码（8 位）</label>
+        <div class="row">
+          <input id="pairCodeInput" class="input" placeholder="ABCD1234" maxlength="8" autocomplete="off">
+          <button class="btn" id="btnTestAccess">测试连接</button>
+          <button class="btn primary" id="btnPair">配对</button>
+        </div>
+        <p id="pairResult" class="muted small"></p>
+      </div>
+
+      <div class="card hidden" id="devicesCard">
+        <div class="card-head"><h2>共享设备</h2></div>
+        <table class="table">
+          <thead><tr><th>设备</th><th>BusId</th><th>VID:PID</th><th>类型</th><th class="right">操作</th></tr></thead>
+          <tbody id="useDeviceRows"></tbody>
+        </table>
+        <div id="useEmpty" class="empty hidden">接入端还没有共享设备</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>已连接端口</h2><button class="btn small" id="btnPorts">刷新</button></div>
+        <pre id="portsOut" class="mono muted">点击刷新查看</pre>
+        <div class="row">
+          <input id="detachPort" class="input narrow" placeholder="端口，如 00">
+          <button class="btn danger" id="btnDetach">断开</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>环境自检</h2><button class="btn small" id="btnDoctor">开始自检</button></div>
+        <div id="doctorList" class="check-list muted">点击“开始自检”。</div>
+      </div>
+    </section>
+
+    <section id="settingsScreen" class="screen hidden">
+      <div class="card form">
+        <h2>设置</h2>
+        <label>角色
+          <select id="cfgRole">
+            <option value="">未选择</option>
+            <option value="access">设备接入端</option>
+            <option value="use">设备使用端</option>
+          </select>
+        </label>
+        <label>监听端口（接入端，默认 9443）<input id="cfgListenPort" type="number"></label>
+        <label>接入端地址（使用端，IP:端口）<input id="cfgAccessAddress" placeholder="192.0.2.10:9443"></label>
+        <label>usbip.exe 路径（使用端）<input id="cfgUsbipExe"></label>
+        <label>本地隧道端口（使用端，默认 3240）<input id="cfgTunnelPort" type="number"></label>
+        <label>本地控制 API 端口（默认 8322，重启后生效）<input id="cfgControlPort" type="number"></label>
+        <div class="row">
+          <button class="btn primary" id="btnSaveSettings">保存</button>
+          <span id="settingsResult" class="muted small"></span>
+        </div>
+      </div>
+    </section>
+
+    <section id="logsScreen" class="screen hidden">
+      <div class="card">
+        <div class="card-head"><h2>日志</h2><button class="btn small" id="btnClearLogs">清空</button></div>
+        <pre id="logBox" class="mono logbox"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toasts" class="toasts"></div>
+<script src="/api.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

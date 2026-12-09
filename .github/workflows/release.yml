@@ -1,0 +1,54 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zusb-bridge-linux
+          path: target/release/zusb-bridge
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zusb-bridge-windows
+          path: target/release/zusb-bridge.exe
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zusb-bridge-linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: zusb-bridge-windows
+          path: dist
+      - run: |
+          mv dist/zusb-bridge dist/zusb-bridge-linux-x86_64
+          mv dist/zusb-bridge.exe dist/zusb-bridge-windows-x86_64.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/zusb-bridge-linux-x86_64
+            dist/zusb-bridge-windows-x86_64.exe

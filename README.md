@@ -1,0 +1,98 @@
+# zusb-bridge (Rust)
+
+Client-only USB over IP for remote flashing. Forward USB devices from an Ubuntu machine to Windows so vendor flashing tools recognize them as if they were plugged in locally.
+
+**No server. No relay. No daemon.** The access-side client listens directly; the use-side client connects by `IP:port` and an 8-character pairing code.
+
+```
+[Ubuntu access client]                      [Windows use client]
+ devices + usbipd (3240)                     usbip.exe + usbip-win driver
+      |                                            |
+      +------------- wss://IP:9443/ws -------------+
+```
+
+## Security
+
+- Pairing code is **never sent**: both sides exchange `scrypt(code, salt)`.
+- **Mutual authentication**: both sides HMAC the TLS certificate fingerprint with a code-derived key; a MITM presenting a different certificate fails.
+- All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
+
+## Downloads (v1.0.1)
+
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.0.1
+
+| Platform | File | Notes |
+|---|---|---|
+| Linux x86_64 (access side) | `zusb-bridge-linux-x86_64` | Run as root (`sudo -E`) |
+| Windows x64 (use side) | `zusb-bridge-windows-x86_64.exe` | Run as administrator for attach |
+
+## Quick start
+
+### Access side (Ubuntu, root)
+
+Requirements: `usbip` tools, `usbipd` (auto-started when root).
+
+```bash
+sudo apt install -y linux-tools-generic linux-tools-common hwdata
+chmod +x zusb-bridge-linux-x86_64
+sudo -E ./zusb-bridge-linux-x86_64 access --listen-port 9443 --share 1-1
+```
+
+The client prints an 8-character pairing code and the local address (e.g. `192.0.2.10:9443`).
+
+If a device is held by `hdc`/`adb`, stop the holder first (`hdc kill`), otherwise the device resets after export.
+
+### Use side (Windows)
+
+1. Install the [usbip-win](https://github.com/cezanne/usbip-win/releases) driver (vhci).
+2. Run `zusb-bridge-windows-x86_64.exe` (or `zusb-bridge.exe use --pair CODE --host IP:9443 --attach 1-1`).
+3. Choose **Device use side**, enter the access address and pairing code, then **Pair** and **Connect**.
+
+### GUI
+
+Run without arguments (or `gui`): the client serves a local web UI and opens the browser.
+
+### Internet use
+
+Forward TCP 9443 to the access machine and enter the public IP on the use side. There is no NAT traversal; both sides behind NAT require port forwarding or a VPN.
+
+## CLI
+
+```bash
+# Access side
+zusb-bridge access --listen-port 9443 --share 1-1,1-10
+zusb-bridge share 1-10
+zusb-bridge unshare 1-1
+zusb-bridge list
+zusb-bridge code --refresh
+zusb-bridge status
+zusb-bridge stop
+
+# Use side
+zusb-bridge use --pair ABCD1234 --host 192.0.2.10:9443 --attach 1-1
+```
+
+GUI and CLI share one running instance via the local control API (`127.0.0.1:8322`).
+
+## Build from source
+
+```bash
+cargo build --release
+```
+
+Windows builds are produced by GitHub Actions (`.github/workflows/release.yml`).
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Access side fails to start | Run as root; install usbip tools; ensure usbipd is available |
+| Export fails: device occupied | Stop `hdc`/`adb`, then share |
+| Pairing fails | Check code, `IP:9443`, firewall/port forwarding |
+| attach fails | Install usbip-win driver; run as administrator |
+| Device Manager shows unknown device | Preinstall WinUSB/VCP driver |
+| Self-signed certificate warning | Expected; the client verifies via the pairing code |
+
+## License
+
+MIT. See [LICENSE](LICENSE).

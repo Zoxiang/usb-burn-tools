@@ -1,0 +1,27 @@
+[package]
+name = "zusb-bridge"
+version = "1.0.1"
+edition = "2021"
+description = "Client-only USB over IP for remote flashing (direct P2P)"
+license = "MIT"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "1"
+rcgen = "0.13"
+tokio-tungstenite = { version = "0.23", default-features = false }
+futures-util = "0.3"
+axum = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+scrypt = { version = "0.11", default-features = false }
+rand = "0.8"
+hex = "0.4"
+anyhow = "1"
+if-addrs = "0.13"

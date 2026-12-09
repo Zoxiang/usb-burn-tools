@@ -1,0 +1,397 @@
+'use strict';
+
+const $ = (sel) => document.querySelector(sel);
+
+const state = {
+  config: null,
+  role: '',
+  accessDevices: [],
+  useDevices: [],
+  logs: [],
+  accessRunning: false,
+  connected: false,
+};
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toast(message, type = 'ok') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = message;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), 4500);
+}
+
+function setStatus(running, text) {
+  $('#statusDot').className = 'dot ' + (running ? 'ok' : 'fail');
+  $('#statusText').textContent = text;
+}
+
+function switchScreen(id) {
+  document.querySelectorAll('main .screen').forEach((s) => s.classList.toggle('active', s.id === id));
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.screen === id));
+}
+
+function showShell() {
+  $('#roleScreen').classList.remove('active');
+  $('#roleScreen').classList.add('hidden');
+  $('#appShell').classList.remove('hidden');
+}
+
+function enterRole(role) {
+  state.role = role;
+  showShell();
+  const isAccess = role === 'access';
+  $('#tabAccess').classList.toggle('hidden', !isAccess);
+  $('#tabUse').classList.toggle('hidden', isAccess);
+  switchScreen(isAccess ? 'accessScreen' : 'useScreen');
+  if (isAccess) startAccess();
+}
+
+/* ---------------- Access ---------------- */
+
+function accessAddressText(addresses, port) {
+  if (!addresses || !addresses.length) return `0.0.0.0:${port}`;
+  return addresses.map((ip) => `${ip}:${port}`).join('   /   ');
+}
+
+async function startAccess() {
+  $('#accessStatus').textContent = '启动中...';
+  const res = await window.api.accessStart();
+  if (!res.ok) {
+    $('#accessStatus').textContent = '启动失败';
+    $('#accessHint').textContent = res.error;
+    setStatus(false, '启动失败');
+    toast(res.error, 'error');
+    return;
+  }
+  state.accessRunning = true;
+  state.accessDevices = res.accessDevices || [];
+  renderAccess({
+    code: res.pairingCode,
+    addresses: res.addresses,
+    port: res.listenPort,
+    devices: res.accessDevices || [],
+  });
+  setStatus(true, '接入端运行中');
+  $('#accessStatus').textContent = '运行中';
+  $('#accessHint').textContent = '使用端填入地址与配对码即可直连。';
+}
+
+function renderAccess(res) {
+  $('#pairingCode').textContent = res.code || '--------';
+  $('#accessAddress').textContent = accessAddressText(res.addresses, res.port);
+  state.accessDevices = res.devices || state.accessDevices;
+  renderAccessDevices();
+}
+
+function renderAccessDevices() {
+  const tbody = $('#accessDeviceRows');
+  tbody.innerHTML = '';
+  $('#accessEmpty').classList.toggle('hidden', state.accessDevices.length > 0);
+  for (const d of state.accessDevices) {
+    const tr = document.createElement('tr');
+
+    const share = document.createElement('td');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = !!d.exported;
+    cb.addEventListener('change', () => toggleShare(d, cb));
+    share.appendChild(cb);
+
+    const name = document.createElement('td');
+    name.innerHTML = '<div class="dev-name">' + escapeHtml(d.product || d.vendor || '未知设备') + '</div>' +
+      '<div class="dev-sub">' + escapeHtml(d.vendor || '') +
+      (d.serial ? ' · SN ' + escapeHtml(d.serial) : '') + '</div>';
+
+    const busid = document.createElement('td');
+    busid.className = 'mono';
+    busid.textContent = d.busid;
+    const vidpid = document.createElement('td');
+    vidpid.innerHTML = '<span class="chip vid">' + escapeHtml(d.vid) + ':' + escapeHtml(d.pid) + '</span>';
+    const cls = document.createElement('td');
+    cls.innerHTML = '<span class="chip class">' + escapeHtml(d.className || d.class || '-') + '</span>';
+    const st = document.createElement('td');
+    st.innerHTML = d.exported ? '<span class="chip on">已共享</span>' : '<span class="chip off">未共享</span>';
+
+    tr.append(share, name, busid, vidpid, cls, st);
+    tbody.appendChild(tr);
+  }
+}
+
+async function toggleShare(d, cb) {
+  const sensitive = d.className === 'hid' || d.className === 'storage';
+  let force = false;
+  if (cb.checked && sensitive) {
+    force = confirm('该设备是键鼠/存储类，共享可能影响服务器。确认强制共享？');
+    if (!force) { cb.checked = false; return; }
+  }
+  cb.disabled = true;
+  const res = await window.api.accessShare(d.busid, cb.checked, force);
+  cb.disabled = false;
+  if (!res.ok) {
+    cb.checked = !cb.checked;
+    $('#accessHint').textContent = res.error;
+    toast(res.error, 'error');
+    return;
+  }
+  state.accessDevices = res.devices || state.accessDevices;
+  renderAccessDevices();
+  toast(cb.checked ? ('已共享 ' + d.busid) : ('已取消共享 ' + d.busid));
+}
+
+/* ---------------- Use ---------------- */
+
+async function pair() {
+  const address = $('#accessAddressInput').value.trim();
+  const code = $('#pairCodeInput').value.trim().toUpperCase();
+  if (!address) { toast('请填写接入端地址', 'error'); return; }
+  if (!/^[A-Z0-9]{8}$/.test(code)) { toast('请输入 8 位配对码', 'error'); return; }
+  $('#btnPair').disabled = true;
+  $('#pairResult').textContent = '配对中...';
+  const res = await window.api.usePair(address, code);
+  $('#btnPair').disabled = false;
+  if (!res.ok) {
+    $('#pairResult').textContent = res.error;
+    setStatus(false, '配对失败');
+    toast(res.error, 'error');
+    return;
+  }
+  state.connected = true;
+  state.useDevices = res.devices || [];
+  renderUseDevices();
+  $('#devicesCard').classList.remove('hidden');
+  $('#pairResult').textContent = '已配对';
+  setStatus(true, '已连接（直连）');
+  toast('配对成功');
+}
+
+async function testAccess() {
+  const address = $('#accessAddressInput').value.trim();
+  if (!address) { toast('请填写接入端地址', 'error'); return; }
+  $('#pairResult').textContent = '测试中...';
+  const res = await window.api.useTestAccess(address);
+  if (res.ok) {
+    $('#pairResult').textContent = '连接成功：' + res.address;
+    toast('接入端可达');
+  } else {
+    $('#pairResult').textContent = '连接失败: ' + (res.error || '');
+    toast('连接失败', 'error');
+  }
+}
+
+function renderUseDevices() {
+  const tbody = $('#useDeviceRows');
+  tbody.innerHTML = '';
+  $('#useEmpty').classList.toggle('hidden', state.useDevices.length > 0);
+  for (const d of state.useDevices) {
+    const tr = document.createElement('tr');
+    const name = document.createElement('td');
+    name.innerHTML = '<div class="dev-name">' + escapeHtml(d.product || d.vendor || '未知设备') + '</div>' +
+      '<div class="dev-sub">' + escapeHtml(d.vendor || '') +
+      (d.serial ? ' · SN ' + escapeHtml(d.serial) : '') + '</div>';
+    const busid = document.createElement('td');
+    busid.className = 'mono';
+    busid.textContent = d.busid;
+    const vidpid = document.createElement('td');
+    vidpid.innerHTML = '<span class="chip vid">' + escapeHtml(d.vid) + ':' + escapeHtml(d.pid) + '</span>';
+    const cls = document.createElement('td');
+    cls.innerHTML = '<span class="chip class">' + escapeHtml(d.className || d.class || '-') + '</span>';
+    const op = document.createElement('td');
+    op.className = 'right';
+    const btn = document.createElement('button');
+    btn.className = 'btn small primary';
+    btn.textContent = '连接';
+    btn.addEventListener('click', () => attachDevice(d));
+    op.appendChild(btn);
+    tr.append(name, busid, vidpid, cls, op);
+    tbody.appendChild(tr);
+  }
+}
+
+async function attachDevice(d) {
+  toast('正在连接 ' + d.busid + ' ...');
+  const res = await window.api.useAttach(d.busid);
+  if (!res.ok) { toast('连接失败: ' + res.error, 'error'); return; }
+  let msg = '已连接 ' + d.busid;
+  if (res.pnp && res.pnp.length) msg += '\n设备管理器: ' + res.pnp.map((p) => p.FriendlyName).join(', ');
+  toast(msg);
+}
+
+/* ---------------- Logs ---------------- */
+
+function appendLog(entry) {
+  state.logs.push(entry);
+  if (state.logs.length > 500) state.logs.shift();
+  const box = $('#logBox');
+  box.textContent = state.logs.map((l) => '[' + l.ts + '] [' + l.level + '] ' + l.message).join('\n');
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ---------------- Doctor ---------------- */
+
+async function runDoctor() {
+  const list = $('#doctorList');
+  list.innerHTML = '<div class="muted">正在检查...</div>';
+  const res = await window.api.doctor();
+  list.innerHTML = '';
+  if (!res.ok) {
+    list.innerHTML = '<div class="check-item"><div class="check-detail">' + escapeHtml(res.error) + '</div></div>';
+    return;
+  }
+  for (const c of res.checks) {
+    const item = document.createElement('div');
+    item.className = 'check-item';
+    const icon = c.status === 'ok' ? '✓' : (c.status === 'warn' ? '!' : '✕');
+    item.innerHTML = '<div class="check-icon ' + c.status + '">' + icon + '</div>' +
+      '<div><div class="check-name">' + escapeHtml(c.name) + '</div>' +
+      '<div class="check-detail">' + escapeHtml(c.detail || '') + '</div></div>';
+    list.appendChild(item);
+  }
+}
+
+/* ---------------- Settings ---------------- */
+
+function fillSettings(cfg) {
+  $('#cfgRole').value = cfg.role || '';
+  $('#cfgListenPort').value = cfg.listenPort || 9443;
+  $('#cfgAccessAddress').value = cfg.accessAddress || '';
+  $('#cfgUsbipExe').value = cfg.usbipExe || '';
+  $('#cfgTunnelPort').value = cfg.tunnelPort || 3240;
+  $('#cfgControlPort').value = cfg.controlPort || 8322;
+}
+
+async function saveSettings() {
+  const role = $('#cfgRole').value;
+  const cfg = await window.api.setConfig({
+    role,
+    listenPort: Number($('#cfgListenPort').value) || 9443,
+    accessAddress: $('#cfgAccessAddress').value.trim(),
+    usbipExe: $('#cfgUsbipExe').value.trim() || 'usbip.exe',
+    tunnelPort: Number($('#cfgTunnelPort').value) || 3240,
+    controlPort: Number($('#cfgControlPort').value) || 8322,
+  });
+  state.config = cfg;
+  $('#settingsResult').textContent = '已保存';
+  if (role !== state.role) {
+    if (role) enterRole(role);
+    else location.reload();
+  }
+}
+
+/* ---------------- Events ---------------- */
+
+function bindEvents() {
+  document.querySelectorAll('[data-screen]').forEach((btn) => {
+    btn.addEventListener('click', () => switchScreen(btn.dataset.screen));
+  });
+
+  $('#btnRoleAccess').addEventListener('click', async () => {
+    await window.api.setConfig({ role: 'access' });
+    enterRole('access');
+  });
+  $('#btnRoleUse').addEventListener('click', async () => {
+    await window.api.setConfig({ role: 'use' });
+    enterRole('use');
+  });
+
+  $('#btnCopyCode').addEventListener('click', async () => {
+    const code = $('#pairingCode').textContent.trim();
+    if (code && code !== '--------') {
+      await navigator.clipboard.writeText(code);
+      toast('配对码已复制');
+    }
+  });
+  $('#btnCopyAddress').addEventListener('click', async () => {
+    const address = $('#accessAddress').textContent.trim();
+    if (address && address !== '未启动') {
+      await navigator.clipboard.writeText(address.split('   /   ')[0]);
+      toast('地址已复制');
+    }
+  });
+  $('#btnRefreshCode').addEventListener('click', async () => {
+    const res = await window.api.accessRefreshCode();
+    if (res.ok) { $('#pairingCode').textContent = res.code; toast('配对码已刷新'); }
+    else toast(res.error, 'error');
+  });
+  $('#btnAccessRefresh').addEventListener('click', async () => {
+    if (!state.accessRunning) { startAccess(); return; }
+    const res = await window.api.accessDevices();
+    if (res.ok) {
+      state.accessDevices = res.devices || [];
+      renderAccessDevices();
+    } else {
+      toast(res.error, 'error');
+    }
+  });
+
+  $('#btnPair').addEventListener('click', pair);
+  $('#btnTestAccess').addEventListener('click', testAccess);
+  $('#pairCodeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') pair(); });
+
+  $('#btnPorts').addEventListener('click', async () => {
+    const res = await window.api.usePorts();
+    $('#portsOut').textContent = res.output || '（无输出）';
+    $('#portsOut').classList.remove('muted');
+  });
+  $('#btnDetach').addEventListener('click', async () => {
+    const port = $('#detachPort').value.trim();
+    if (!port) { toast('请输入端口', 'error'); return; }
+    const res = await window.api.useDetach(port);
+    if (!res.ok) { toast(res.error, 'error'); return; }
+    toast('已断开端口 ' + port);
+  });
+
+  $('#btnDoctor').addEventListener('click', runDoctor);
+  $('#btnSaveSettings').addEventListener('click', saveSettings);
+  $('#btnClearLogs').addEventListener('click', () => { state.logs = []; $('#logBox').textContent = ''; });
+
+  window.api.onEvent((ev) => {
+    switch (ev.type) {
+      case 'log': appendLog(ev); break;
+      case 'status':
+        if (ev.running) setStatus(true, state.role === 'access' ? '接入端运行中' : '已连接（直连）');
+        else setStatus(false, '未启动');
+        break;
+      case 'pairing-code':
+        $('#pairingCode').textContent = ev.code;
+        break;
+      case 'access-devices':
+        state.accessDevices = ev.devices || [];
+        renderAccessDevices();
+        break;
+      case 'use-devices':
+        state.useDevices = ev.devices || [];
+        renderUseDevices();
+        $('#devicesCard').classList.remove('hidden');
+        break;
+      case 'open_error':
+        toast('打开设备失败: ' + (ev.message || ''), 'error');
+        break;
+      default: break;
+    }
+  });
+}
+
+async function init() {
+  const cfg = await window.api.getConfig();
+  state.config = cfg;
+  fillSettings(cfg);
+  bindEvents();
+  const logs = await window.api.getLogs();
+  logs.forEach(appendLog);
+  if (!cfg.role) {
+    $('#roleScreen').classList.add('active');
+    return;
+  }
+  enterRole(cfg.role);
+}
+
+init();

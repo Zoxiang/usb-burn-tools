@@ -1,0 +1,348 @@
+use crate::{
+    client::DirectClient,
+    config::Config,
+    devices::{self, Device},
+    secure, server::DirectServer, tunnel,
+};
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use std::{collections::VecDeque, process::Command, sync::Arc};
+use tokio::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Check {
+    pub name: String,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub ts: String,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub role: String,
+    pub access_running: bool,
+    pub pairing_code: String,
+    pub listen_port: u16,
+    pub addresses: Vec<String>,
+    pub access_devices: Vec<Device>,
+    pub shared: Vec<Device>,
+    pub use_paired: bool,
+    pub use_devices: Vec<Device>,
+    pub access_address: String,
+    pub tunnel_port: u16,
+}
+
+pub struct AccessRuntime {
+    pub code: String,
+    pub port: u16,
+    pub server: DirectServer,
+}
+
+pub struct AppState {
+    pub cfg: Config,
+    pub access: Option<AccessRuntime>,
+    pub client: Option<Arc<DirectClient>>,
+    pub use_devices: Vec<Device>,
+    pub paired: bool,
+    pub logs: VecDeque<LogEntry>,
+    pub tunnel_running: bool,
+    pub tunnel_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+fn now() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs();
+    format!("{:02}:{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60, secs % 60)
+}
+
+fn parse_address(value: &str) -> (String, u16) {
+    let value = value
+        .trim()
+        .trim_start_matches("wss://")
+        .trim_start_matches("ws://")
+        .trim_end_matches("/ws")
+        .trim_end_matches('/');
+    let (host, port) = value.split_once(':').unwrap_or((value, "9443"));
+    (host.to_string(), port.parse().unwrap_or(9443))
+}
+
+impl AppState {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            access: None,
+            client: None,
+            use_devices: Vec::new(),
+            paired: false,
+            logs: VecDeque::new(),
+            tunnel_running: false,
+            tunnel_task: None,
+        }
+    }
+
+    pub fn log(&mut self, level: &str, message: impl Into<String>) {
+        let entry = LogEntry {
+            ts: now(),
+            level: level.to_string(),
+            message: message.into(),
+        };
+        eprintln!("[{}] [{}] {}", entry.ts, entry.level, entry.message);
+        if self.logs.len() >= 500 {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(entry);
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            role: if self.access.is_some() {
+                "access".into()
+            } else if self.paired {
+                "use".into()
+            } else {
+                self.cfg.role.clone()
+            },
+            access_running: self.access.is_some(),
+            pairing_code: self.access.as_ref().map(|a| a.code.clone()).unwrap_or_default(),
+            listen_port: self.cfg.listen_port,
+            addresses: devices::local_addresses(),
+            access_devices: devices::list_devices(),
+            shared: devices::list_devices()
+                .into_iter()
+                .filter(|d| d.exported)
+                .collect(),
+            use_paired: self.paired,
+            use_devices: self.use_devices.clone(),
+            access_address: self.cfg.access_address.clone(),
+            tunnel_port: self.cfg.tunnel_port,
+        }
+    }
+
+    pub async fn start_access(&mut self) -> Result<Status> {
+        if self.access.is_some() {
+            return Ok(self.status());
+        }
+        let port = self.cfg.listen_port;
+        tokio::task::spawn_blocking(devices::ensure_usbipd)
+            .await
+            .map_err(|e| anyhow!("{e}"))??;
+        let code = secure::generate_pairing_code();
+        let list = devices::list_devices();
+        let shared: Vec<Device> = list.iter().filter(|d| d.exported).cloned().collect();
+        let device_state = Arc::new(Mutex::new(shared));
+        let server = DirectServer::start(port, code.clone(), device_state).await?;
+        self.access = Some(AccessRuntime { code, port, server });
+        self.log("info", format!("Access side listening on wss://0.0.0.0:{port}/ws"));
+        Ok(self.status())
+    }
+
+    pub async fn refresh_code(&mut self) -> Result<String> {
+        let mut runtime = self
+            .access
+            .take()
+            .ok_or_else(|| anyhow!("Access side is not running"))?;
+        runtime.server.stop().await;
+        let code = secure::generate_pairing_code();
+        let shared: Vec<Device> = devices::list_devices()
+            .into_iter()
+            .filter(|d| d.exported)
+            .collect();
+        let server = DirectServer::start(
+            runtime.port,
+            code.clone(),
+            Arc::new(Mutex::new(shared)),
+        )
+        .await?;
+        self.access = Some(AccessRuntime {
+            code: code.clone(),
+            port: runtime.port,
+            server,
+        });
+        self.log("info", format!("Pairing code refreshed: {code}"));
+        Ok(code)
+    }
+
+    pub async fn list_access_devices(&mut self) -> Result<Vec<Device>> {
+        let list = devices::list_devices();
+        if let Some(access) = &self.access {
+            let shared: Vec<Device> = list.iter().filter(|d| d.exported).cloned().collect();
+            *access.server.devices.lock().await = shared;
+        }
+        Ok(list)
+    }
+
+    pub async fn set_shared(&mut self, busid: &str, shared: bool, force: bool) -> Result<Vec<Device>> {
+        if self.access.is_none() {
+            bail!("Access side is not running");
+        }
+        let busid = busid.to_string();
+        let busid_task = busid.clone();
+        let list = tokio::task::spawn_blocking(move || {
+            if shared {
+                devices::export_device(&busid_task, force)
+            } else {
+                devices::unexport_device(&busid_task)
+            }
+        })
+        .await
+        .map_err(|e| anyhow!("{e}"))??;
+        if let Some(access) = &self.access {
+            let shared: Vec<Device> = list.iter().filter(|d| d.exported).cloned().collect();
+            *access.server.devices.lock().await = shared;
+        }
+        self.log(
+            "info",
+            format!("{} {busid}", if shared { "Shared" } else { "Unshared" }),
+        );
+        Ok(list)
+    }
+
+    pub async fn pair(&mut self, address: &str, code: &str) -> Result<Vec<Device>> {
+        let (host, port) = parse_address(address);
+        if host.is_empty() {
+            bail!("Access-side address is required (host:port)");
+        }
+        let client = DirectClient::connect(&host, port).await?;
+        let devices = client.pair(code).await?;
+        self.client = Some(Arc::new(client));
+        self.paired = true;
+        self.use_devices = devices.clone();
+        self.cfg.access_address = format!("{host}:{port}");
+        self.log("info", format!("Paired with {host}:{port}"));
+        Ok(devices)
+    }
+
+    pub async fn test_access(&self, address: &str) -> Result<String> {
+        let (host, port) = parse_address(address);
+        if host.is_empty() {
+            bail!("Access-side address is required (host:port)");
+        }
+        let client = DirectClient::connect(&host, port).await?;
+        client.test_connection().await?;
+        client.close().await;
+        Ok(format!("{host}:{port}"))
+    }
+
+    pub async fn attach(&mut self, busid: &str) -> Result<()> {
+        if self.tunnel_running {
+            bail!("A tunnel is already running; detach or re-pair first");
+        }
+        let client = self
+            .client
+            .clone()
+            .ok_or_else(|| anyhow!("Pair with the access side first"))?;
+        let port = self.cfg.tunnel_port;
+        let busid = busid.to_string();
+        let handle = tokio::spawn(async move {
+            if let Err(err) = tunnel::run_tunnel(client, port, busid).await {
+                eprintln!("[tunnel] {err}");
+            }
+        });
+        self.tunnel_task = Some(handle);
+        self.tunnel_running = true;
+        Ok(())
+    }
+
+    pub async fn detach(&mut self, port: &str) -> Result<String> {
+        let output = Command::new(&self.cfg.usbip_exe)
+            .args(["detach", "-p", port])
+            .output()?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .trim()
+        .to_string();
+        if !output.status.success() {
+            if text.is_empty() {
+                bail!("usbip detach failed");
+            }
+            bail!(text);
+        }
+        self.log("info", format!("Detached port {port}"));
+        Ok(text)
+    }
+
+    pub fn ports(&self) -> Result<String> {
+        let output = Command::new(&self.cfg.usbip_exe).arg("port").output()?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .trim()
+        .to_string();
+        Ok(text)
+    }
+
+    pub fn doctor(&self) -> Vec<Check> {
+        let mut checks = Vec::new();
+        if cfg!(target_os = "linux") {
+            checks.push(Check {
+                name: "root".into(),
+                status: if devices::is_root() { "ok" } else { "fail" }.into(),
+                detail: if devices::is_root() {
+                    "Running as root; usbip bind is available".into()
+                } else {
+                    "Access side must run as root".into()
+                },
+            });
+            checks.push(Check {
+                name: "usbipd".into(),
+                status: if devices::usbipd_running() { "ok" } else { "fail" }.into(),
+                detail: if devices::usbipd_running() {
+                    "Listening on 127.0.0.1:3240".into()
+                } else {
+                    "Not running; the client will start it when root".into()
+                },
+            });
+            let count = devices::list_devices().len();
+            checks.push(Check {
+                name: "devices".into(),
+                status: if count > 0 { "ok" } else { "warn" }.into(),
+                detail: format!("{count} USB devices"),
+            });
+            checks.push(Check {
+                name: "listen".into(),
+                status: if self.access.is_some() { "ok" } else { "warn" }.into(),
+                detail: format!("wss://0.0.0.0:{}/ws", self.cfg.listen_port),
+            });
+        } else {
+            checks.push(Check {
+                name: "usbip.exe".into(),
+                status: "warn".into(),
+                detail: format!("configured as {} (verify it is in PATH)", self.cfg.usbip_exe),
+            });
+            checks.push(Check {
+                name: "access address".into(),
+                status: if self.cfg.access_address.is_empty() { "warn" } else { "ok" }.into(),
+                detail: self.cfg.access_address.clone(),
+            });
+        }
+        checks
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(task) = self.tunnel_task.take() {
+            task.abort();
+        }
+        self.tunnel_running = false;
+        if let Some(client) = self.client.take() {
+            client.close().await;
+        }
+        self.paired = false;
+        if let Some(runtime) = self.access.take() {
+            runtime.server.stop().await;
+        }
+    }
+}
