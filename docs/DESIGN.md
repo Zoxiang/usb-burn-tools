@@ -2,7 +2,7 @@
 
 ## 1. Goals
 
-- Forward USB devices from an Ubuntu access machine to a Windows/Linux use machine.
+- Forward USB devices from a Linux or Windows access machine to a Linux or Windows use machine.
 - **Direct P2P data path**: no relay, no daemon, no server for USB traffic.
 - Secure pairing with an 8-character code.
 - Optional **Cloudflare signaling** for the pre-connection rendezvous, when the
@@ -11,7 +11,8 @@
 ## 2. Topology
 
 ```
-[Access client]  USB devices + usbipd (3240)          [Use client]  usbip + vhci / usbip-win
+[Access client: Linux or Windows]                  [Use client: Linux or Windows]
+ USB devices + usbipd/usbipd-win (3240)               usbip + vhci / usbip.exe + usbip-win
       |                                                      |
       |  1. register endpoint (code hash + HMAC)             |
       +--------------> [Cloudflare Worker / Durable Object] <--+
@@ -56,11 +57,23 @@ Binding the certificate fingerprint to the pairing code prevents a LAN MITM: an 
 
 ## 5. Device management (access side)
 
+**Linux**
+
 - Enumerate `/sys/bus/usb/devices` (skip interfaces and root hubs).
 - Share = `usbip bind -b <busid>` (root); unshare = `usbip unbind`.
 - Detect local holders via `/proc/*/fd` (e.g. `hdc`) and refuse export.
 - Verify the binding persists for 1.5 s; report a reset if the device re-enumerates.
 - `usbipd` is started automatically when running as root.
+
+**Windows**
+
+- Uses [usbipd-win](https://github.com/dorssel/usbipd-win) as the USB/IP host
+  service (TCP 3240); no custom kernel driver.
+- Enumerate with `usbipd list`; share/unshare with `usbipd bind --force` /
+  `usbipd unbind` (administrator required).
+- `Shared` / `Attached` map to `exported = true`; `Not shared` to `false`.
+- usbipd-win's bind persists across reboot, attachment does not; the tunnel
+  re-establishes on the next pairing.
 
 ## 6. Data path
 
@@ -68,7 +81,7 @@ Binding the certificate fingerprint to the pairing code prevents a LAN MITM: an 
 2. Connect → local TCP listener on `127.0.0.1:3240`.
 3. `usbip attach -r 127.0.0.1 -b <busid>` connects to the listener.
 4. The listener allocates a channel and sends `open` over WSS.
-5. The access side connects to its local `usbipd:3240` and pipes bytes.
+5. The access side connects to its local `usbipd`/`usbipd-win` on 3240 and pipes bytes.
 6. Detach → `usbip detach` and close the channel.
 
 ## 7. CLI/GUI
@@ -81,8 +94,8 @@ One binary serves both the CLI and a local web UI (browser). GUI and CLI share o
   reachable from the use side (public IP, port forwarding, or a VPN).
 - Linux access side must run as root for `usbip bind`.
 - Linux use side requires the `usbip` client and `vhci_hcd`.
+- Windows access side requires usbipd-win and administrator rights for `usbipd bind`.
 - Windows use side requires the usbip-win kernel driver and administrator rights for attach.
-- Windows cannot be an access side (no USB/IP host driver).
 - One tunnel/attach per pairing session; re-pair to reset.
 - Cloudflare signaling is unauthenticated by design: a valid code is required to
   complete the direct handshake or forge the endpoint HMAC.

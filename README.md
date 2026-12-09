@@ -1,12 +1,12 @@
 # zusb-bridge (Rust)
 
-Client-only USB over IP for remote flashing. Forward USB devices from an Ubuntu machine to Windows so vendor flashing tools recognize them as if they were plugged in locally.
+Client-only USB over IP for remote flashing. Forward USB devices from a Linux or Windows access machine to a Linux or Windows use machine so vendor flashing tools recognize them as if they were plugged in locally.
 
 **No relay for USB data. No daemon.** The access-side client listens directly; the use-side client connects by `IP:port` and an 8-character pairing code. An optional **Cloudflare signaling** service can handle the pre-connection rendezvous so the use side only needs the pairing code.
 
 ```
-[Ubuntu access client]                      [Windows use client]
- devices + usbipd (3240)                     usbip.exe + usbip-win driver
+[Access client: Linux or Windows]          [Use client: Linux or Windows]
+ devices + usbipd/usbipd-win (3240)         usbip + vhci / usbip.exe + usbip-win
       |                                            |
       +------------- wss://IP:9443/ws -------------+
 ```
@@ -18,24 +18,45 @@ Client-only USB over IP for remote flashing. Forward USB devices from an Ubuntu 
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.1.0)
+## Downloads (v1.2.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.1.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.2.0
 
 | Platform | File | Notes |
 |---|---|---|
-| Linux x86_64 (access side) | `zusb-bridge-linux-x86_64` | Run as root (`sudo -E`) |
-| Windows x64 (use side) | `zusb-bridge-windows-x86_64.exe` | Run as administrator for attach |
+| Linux x86_64 | `zusb-bridge-linux-x86_64` | Access side: root. Use side: `usbip` + `vhci_hcd` |
+| Windows x64 | `zusb-bridge-windows-x86_64.exe` | Access side: usbipd-win + administrator. Use side: usbip-win + administrator |
 
 ## Platform support
 
 | Access side (shares devices) | Use side (connects devices) |
 |---|---|
 | **Linux** (root, `usbip` + `usbipd`) | **Linux** (`usbip` client + `vhci_hcd`), **Windows** ([usbip-win](https://github.com/cezanne/usbip-win/releases)) |
-| **Windows** | Not supported as an access side: Windows has no USB/IP host driver (usbip-win is a client only) |
+| **Windows** ([usbipd-win](https://github.com/dorssel/usbipd-win/releases) + administrator) | **Linux**, **Windows** |
 
-Both ends can be Ubuntu, or one Ubuntu and one Windows (Ubuntu as access, Windows as use).
-Two Windows machines cannot form a pair because neither can export devices.
+All role combinations are supported: Linux↔Linux, Linux↔Windows, Windows↔Linux,
+and Windows↔Windows (usbipd-win host + usbip-win client).
+
+### Linux access side
+
+```bash
+sudo apt install -y linux-tools-generic linux-tools-common hwdata
+sudo modprobe usbip-host
+```
+
+### Windows access side
+
+Install [usbipd-win](https://github.com/dorssel/usbipd-win/releases) (signed MSI,
+provides the USB/IP host service on TCP 3240), then run zusb-bridge as
+administrator:
+
+```powershell
+zusb-bridge.exe access --listen-port 9443 --share 1-1
+```
+
+The client uses `usbipd list` / `usbipd bind` / `usbipd unbind` to share devices;
+no custom kernel driver is required. Allow inbound TCP 9443 in Windows Firewall
+for direct connections.
 
 ### Linux use side
 
@@ -61,6 +82,10 @@ sudo -E ./zusb-bridge-linux-x86_64 access --listen-port 9443 --share 1-1
 The client prints an 8-character pairing code and the local address (e.g. `192.0.2.10:9443`).
 
 If a device is held by `hdc`/`adb`, stop the holder first (`hdc kill`), otherwise the device resets after export.
+
+On Windows, install usbipd-win first and run the client as administrator. The
+client shares devices through `usbipd bind`; if the device is in use, retry with
+the **force** option in the UI.
 
 ### Use side (Windows)
 
@@ -158,6 +183,11 @@ Windows builds are produced by GitHub Actions (`.github/workflows/release.yml`).
 | attach fails | Install usbip-win driver; run as administrator |
 | Device Manager shows unknown device | Preinstall WinUSB/VCP driver |
 | Self-signed certificate warning | Expected; the client verifies via the pairing code |
+| Windows access: `usbipd bind` fails | Run as administrator; install usbipd-win; close the program using the device or use force |
+| Windows access: shared device missing after bind | usbipd may require a reboot after switching drivers; reboot and retry |
+| Windows access: no devices | Start the `usbipd` service; run `usbipd list`; reinstall usbipd-win |
+| Windows access: `usbipd` not found | Add its install folder to PATH, or set `ZUSB_USBIPD` to the full path of `usbipd.exe` |
+| Windows use: attach fails | Install usbip-win driver; run as administrator |
 
 ## License
 

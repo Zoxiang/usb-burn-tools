@@ -143,9 +143,9 @@ function renderAccessDevices() {
 
 async function toggleShare(d, cb) {
   const sensitive = d.className === 'hid' || d.className === 'storage';
-  let force = false;
+  let force = $('#forceShare') && $('#forceShare').checked;
   if (cb.checked && sensitive) {
-    force = confirm('该设备是键鼠/存储类，共享可能影响服务器。确认强制共享？');
+    force = confirm('该设备是键鼠/存储类，共享可能影响本机。确认强制共享？');
     if (!force) { cb.checked = false; return; }
   }
   cb.disabled = true;

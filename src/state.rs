@@ -119,6 +119,7 @@ impl AppState {
     }
 
     pub fn status(&self) -> Status {
+        let devices = devices::list_devices();
         Status {
             role: if self.access.is_some() {
                 "access".into()
@@ -131,11 +132,8 @@ impl AppState {
             pairing_code: self.access.as_ref().map(|a| a.code.clone()).unwrap_or_default(),
             listen_port: self.cfg.listen_port,
             addresses: devices::local_addresses(),
-            access_devices: devices::list_devices(),
-            shared: devices::list_devices()
-                .into_iter()
-                .filter(|d| d.exported)
-                .collect(),
+            access_devices: devices.clone(),
+            shared: devices.into_iter().filter(|d| d.exported).collect(),
             use_paired: self.paired,
             use_devices: self.use_devices.clone(),
             access_address: self.cfg.access_address.clone(),
@@ -156,14 +154,18 @@ impl AppState {
         if self.access.is_some() {
             return Ok(self.status());
         }
-        if !cfg!(target_os = "linux") {
-            bail!("Access side requires Linux (usbip host). Windows supports the use side only.");
+        if cfg!(target_os = "windows") && !devices::is_admin() {
+            bail!("Windows access side requires administrator rights (usbipd bind)");
+        }
+        if !cfg!(any(target_os = "linux", target_os = "windows")) {
+            bail!("Access side is not supported on this platform");
         }
         let port = self.cfg.listen_port;
         tokio::task::spawn_blocking(devices::ensure_usbipd)
             .await
             .map_err(|e| anyhow!("{e}"))??;
         let code = secure::generate_pairing_code();
+        devices::invalidate_device_cache();
         let list = devices::list_devices();
         let shared: Vec<Device> = list.iter().filter(|d| d.exported).cloned().collect();
         let device_state = Arc::new(Mutex::new(shared));
@@ -213,6 +215,7 @@ impl AppState {
     }
 
     pub async fn list_access_devices(&mut self) -> Result<Vec<Device>> {
+        devices::invalidate_device_cache();
         let list = devices::list_devices();
         if let Some(access) = &self.access {
             let shared: Vec<Device> = list.iter().filter(|d| d.exported).cloned().collect();
@@ -432,10 +435,12 @@ impl AppState {
     pub fn doctor(&self) -> Vec<Check> {
         let mut checks = Vec::new();
         if cfg!(target_os = "linux") {
+            let root = devices::is_root();
+            let service = devices::usbipd_running();
             checks.push(Check {
                 name: "root".into(),
-                status: if devices::is_root() { "ok" } else { "fail" }.into(),
-                detail: if devices::is_root() {
+                status: if root { "ok" } else { "fail" }.into(),
+                detail: if root {
                     "Running as root; usbip bind is available".into()
                 } else {
                     "Access side must run as root".into()
@@ -443,8 +448,8 @@ impl AppState {
             });
             checks.push(Check {
                 name: "usbipd".into(),
-                status: if devices::usbipd_running() { "ok" } else { "fail" }.into(),
-                detail: if devices::usbipd_running() {
+                status: if service { "ok" } else { "fail" }.into(),
+                detail: if service {
                     "Listening on 127.0.0.1:3240".into()
                 } else {
                     "Not running; the client will start it when root".into()
@@ -461,7 +466,11 @@ impl AppState {
                 status: if self.access.is_some() { "ok" } else { "warn" }.into(),
                 detail: format!("wss://0.0.0.0:{}/ws", self.cfg.listen_port),
             });
-            let has_usbip = Command::new("usbip").arg("version").output().is_ok();
+            let has_usbip = Command::new("usbip")
+                .arg("version")
+                .output()
+                .map(|output| output.status.success())
+                .unwrap_or(false);
             checks.push(Check {
                 name: "usbip client".into(),
                 status: if has_usbip { "ok" } else { "fail" }.into(),
@@ -473,15 +482,61 @@ impl AppState {
                 detail: if devices::vhci_loaded() { "loaded".into() } else { "run: sudo modprobe vhci-hcd".into() },
             });
         } else {
+            let admin = devices::is_admin();
+            let installed = devices::usbipd_available();
+            let service = devices::usbipd_running();
             checks.push(Check {
-                name: "access side".into(),
-                status: "fail".into(),
-                detail: "Windows cannot be an access side (no usbip host driver); use the use-side role".into(),
+                name: "administrator".into(),
+                status: if admin { "ok" } else { "fail" }.into(),
+                detail: if admin {
+                    "Running as administrator; usbipd bind is available".into()
+                } else {
+                    "Run as administrator to share devices (usbipd bind)".into()
+                },
+            });
+            checks.push(Check {
+                name: "usbipd-win".into(),
+                status: if installed { "ok" } else { "fail" }.into(),
+                detail: if installed {
+                    "usbipd-win is installed".into()
+                } else {
+                    "Install usbipd-win from https://github.com/dorssel/usbipd-win".into()
+                },
+            });
+            checks.push(Check {
+                name: "usbipd service".into(),
+                status: if service { "ok" } else { "fail" }.into(),
+                detail: if service {
+                    "Listening on 127.0.0.1:3240".into()
+                } else {
+                    "Start the 'usbipd' service (or reinstall usbipd-win)".into()
+                },
+            });
+            let count = devices::list_devices().len();
+            checks.push(Check {
+                name: "devices".into(),
+                status: if count > 0 { "ok" } else { "warn" }.into(),
+                detail: format!("{count} USB devices"),
+            });
+            checks.push(Check {
+                name: "listen".into(),
+                status: if self.access.is_some() { "ok" } else { "warn" }.into(),
+                detail: format!("wss://0.0.0.0:{}/ws", self.cfg.listen_port),
             });
             checks.push(Check {
                 name: "usbip.exe".into(),
-                status: "warn".into(),
-                detail: format!("configured as {} (verify it is in PATH)", self.cfg.usbip_exe),
+                status: if Command::new(&self.cfg.usbip_exe)
+                    .arg("version")
+                    .output()
+                    .map(|output| output.status.success())
+                    .unwrap_or(false)
+                {
+                    "ok"
+                } else {
+                    "warn"
+                }
+                .into(),
+                detail: format!("configured as {} (used by the use side; verify it is in PATH)", self.cfg.usbip_exe),
             });
             checks.push(Check {
                 name: "access address".into(),

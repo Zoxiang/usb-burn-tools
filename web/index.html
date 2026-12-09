@@ -24,7 +24,7 @@
         <p>烧录工具在这台机器。填入接入端地址与配对码，直连并连接设备。</p>
       </button>
     </div>
-    <p class="muted small">接入端需要 Linux（usbip 宿主）与 root；Windows 仅支持使用端（usbip-win）。两端都是 Linux 时可互换角色。</p>
+    <p class="muted small">接入端：Linux 需要 usbip 宿主与 root；Windows 需要 usbipd-win 与管理员权限。使用端：Linux 需 usbip + vhci，Windows 需 usbip-win。两端角色可互换。</p>
     <p class="muted small">可选：配置 Cloudflare 信令后，使用端只需配对码即可发现接入端地址；USB 数据始终走直连，不经过 Cloudflare。</p>
   </div>
 </div>
@@ -74,6 +74,7 @@
         <div class="card-head">
           <h2>共享设备</h2>
           <div class="actions">
+            <label class="muted small"><input type="checkbox" id="forceShare"> 强制共享</label>
             <button class="btn small" id="btnAccessRefresh">刷新列表</button>
           </div>
         </div>
