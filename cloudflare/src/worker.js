@@ -14,7 +14,9 @@ const USE = "use";
 const HASH_RE = /^[0-9a-f]{64}$/;
 const HMAC_RE = /^[0-9a-f]{64}$/i;
 const MAX_ENDPOINT_LEN = 256;
+const MAX_ENDPOINTS = 16;
 const MAX_SIGNAL_BYTES = 64 * 1024;
+const ENDPOINT_RE = /^[A-Za-z0-9._:[\]@%-]+$/;
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -24,6 +26,36 @@ function json(body, status = 200) {
       "cache-control": "no-store",
     },
   });
+}
+
+function pairedMessage(access, sessionId) {
+  return {
+    type: "paired",
+    sessionId,
+    endpoint: access.endpoint,
+    hmac: access.hmac,
+    endpoints: access.endpoints || [
+      { address: access.endpoint, hmac: access.hmac, kind: "" },
+    ],
+  };
+}
+
+function validEndpoint(address, hmac, kind = "") {
+  if (
+    typeof address !== "string" ||
+    !address ||
+    address.length > MAX_ENDPOINT_LEN ||
+    !ENDPOINT_RE.test(address) ||
+    typeof hmac !== "string" ||
+    !HMAC_RE.test(hmac)
+  ) {
+    return null;
+  }
+  return {
+    address,
+    hmac,
+    kind: typeof kind === "string" ? kind.slice(0, 16) : "",
+  };
 }
 
 function send(ws, message) {
@@ -108,12 +140,7 @@ export class Room {
       const access = await this.state.storage.get("access");
       if (access) {
         const sessionId = await this.sessionId();
-        send(server, {
-          type: "paired",
-          sessionId,
-          endpoint: access.endpoint,
-          hmac: access.hmac,
-        });
+        send(server, pairedMessage(access, sessionId));
         this.notify(ACCESS, { type: "paired", sessionId });
       }
     }
@@ -146,20 +173,38 @@ export class Room {
         send(ws, { type: "error", code: "FORBIDDEN", message: "only access can register" });
         return;
       }
-      const endpoint = typeof event.endpoint === "string" ? event.endpoint.trim() : "";
-      const hmac = typeof event.hmac === "string" ? event.hmac.trim() : "";
-      if (
-        !endpoint ||
-        endpoint.length > MAX_ENDPOINT_LEN ||
-        !/^[A-Za-z0-9._:[\]@%-]+$/.test(endpoint)
-      ) {
-        send(ws, { type: "error", code: "BAD_ENDPOINT", message: "invalid endpoint" });
+      const endpoints = [];
+      const seen = new Set();
+      if (Array.isArray(event.endpoints)) {
+        for (const item of event.endpoints) {
+          if (!item || typeof item !== "object") continue;
+          const candidate = validEndpoint(
+            typeof item.address === "string" ? item.address.trim() : "",
+            typeof item.hmac === "string" ? item.hmac.trim() : "",
+            item.kind,
+          );
+          if (!candidate || seen.has(candidate.address)) continue;
+          seen.add(candidate.address);
+          endpoints.push(candidate);
+          if (endpoints.length >= MAX_ENDPOINTS) break;
+        }
+      }
+      if (endpoints.length === 0) {
+        const primary = validEndpoint(
+          typeof event.endpoint === "string" ? event.endpoint.trim() : "",
+          typeof event.hmac === "string" ? event.hmac.trim() : "",
+        );
+        if (primary) endpoints.push(primary);
+      }
+      if (endpoints.length === 0) {
+        send(ws, {
+          type: "error",
+          code: "BAD_ENDPOINT",
+          message: "no valid endpoints or endpoint hmacs",
+        });
         return;
       }
-      if (!HMAC_RE.test(hmac)) {
-        send(ws, { type: "error", code: "BAD_HMAC", message: "invalid endpoint hmac" });
-        return;
-      }
+      const primary = endpoints[0];
 
       // Replace a stale access socket (e.g. reconnect after a network drop).
       for (const peer of this.peers(ACCESS)) {
@@ -172,17 +217,22 @@ export class Room {
       }
 
       await this.state.storage.put("access", {
-        endpoint,
-        hmac,
+        endpoint: primary.address,
+        hmac: primary.hmac,
+        endpoints,
         id: meta.id,
         at: Date.now(),
       });
-      send(ws, { type: "registered", endpoint });
+      send(ws, {
+        type: "registered",
+        endpoint: primary.address,
+        endpoints,
+      });
 
       const sessionId = await this.sessionId();
-      const uses = this.peers(USE);
-      for (const peer of uses) {
-        send(peer, { type: "paired", sessionId, endpoint, hmac });
+      const paired = pairedMessage({ endpoint: primary.address, hmac: primary.hmac, endpoints }, sessionId);
+      for (const peer of this.peers(USE)) {
+        send(peer, paired);
       }
       if (uses.length > 0) {
         send(ws, { type: "paired", sessionId });

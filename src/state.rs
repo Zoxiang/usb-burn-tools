@@ -68,6 +68,18 @@ fn now() -> String {
     format!("{:02}:{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60, secs % 60)
 }
 
+fn normalize_endpoint(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches("wss://")
+        .trim_start_matches("ws://")
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches("/ws")
+        .trim_end_matches('/')
+        .to_string()
+}
+
 fn default_route_ip() -> Option<String> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
@@ -257,26 +269,40 @@ impl AppState {
         Ok(list)
     }
 
-    pub fn signal_endpoint(&self) -> String {
+    /// All direct endpoints to publish: the configured public endpoint plus
+    /// every non-loopback local address (LAN candidates). The use side ranks
+    /// them and prefers a same-subnet LAN route.
+    pub fn signal_endpoints(&self) -> Vec<(String, String)> {
+        let mut result = Vec::new();
         let configured = self.cfg.public_endpoint.trim();
-        let value = if configured.is_empty() {
-            let ip = default_route_ip().unwrap_or_else(|| {
-                devices::local_addresses()
-                    .into_iter()
-                    .find(|ip| !ip.starts_with("169.254."))
-                    .unwrap_or_else(|| "127.0.0.1".to_string())
-            });
-            format!("{ip}:{}", self.cfg.listen_port)
-        } else {
-            configured.to_string()
-        };
-        value
-            .trim()
-            .trim_start_matches("wss://")
-            .trim_start_matches("ws://")
-            .trim_end_matches("/ws")
-            .trim_end_matches('/')
-            .to_string()
+        if !configured.is_empty() {
+            let address = normalize_endpoint(configured);
+            if !address.is_empty() {
+                result.push((address, "public".to_string()));
+            }
+        }
+        for ip in devices::local_addresses() {
+            if ip.starts_with("169.254.") || ip == "127.0.0.1" {
+                continue;
+            }
+            result.push((format!("{ip}:{}", self.cfg.listen_port), "lan".to_string()));
+        }
+        if result.is_empty() {
+            if let Some(ip) = default_route_ip() {
+                result.push((format!("{ip}:{}", self.cfg.listen_port), "auto".to_string()));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        result.retain(|(address, _)| seen.insert(address.clone()));
+        result.truncate(16);
+        result
+    }
+
+    pub fn signal_endpoint(&self) -> String {
+        self.signal_endpoints()
+            .first()
+            .map(|(address, _)| address.clone())
+            .unwrap_or_else(|| format!("127.0.0.1:{}", self.cfg.listen_port))
     }
 
     pub async fn publish_signal(&mut self) -> Result<()> {
@@ -284,36 +310,64 @@ impl AppState {
         if url.is_empty() {
             return Ok(());
         }
-        let endpoint = self.signal_endpoint();
+        let endpoints = self.signal_endpoints();
+        if endpoints.is_empty() {
+            bail!("No access endpoint available; set public-endpoint or connect a network");
+        }
         let code = self
             .access
             .as_ref()
             .map(|runtime| runtime.code.clone())
             .ok_or_else(|| anyhow!("Access side is not running"))?;
-        let client = SignalingClient::connect_access(&url, &code, &endpoint).await?;
+        let client = SignalingClient::connect_access(&url, &code, &endpoints).await?;
         self.signal = Some(Arc::new(client));
-        self.log("info", format!("Registered with Cloudflare signaling: {endpoint}"));
+        let list = endpoints
+            .iter()
+            .map(|(address, kind)| format!("{address} ({kind})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.log("info", format!("Registered with Cloudflare signaling: {list}"));
         Ok(())
     }
 
     pub async fn pair_signal(&mut self, url: &str, code: &str) -> Result<Vec<Device>> {
         self.cfg.signal_url = url.to_string();
         let _ = crate::config::save(&self.cfg);
-        let (signal, endpoint) = SignalingClient::connect_use(url, code).await?;
+        let (signal, endpoints) = SignalingClient::connect_use(url, code).await?;
         self.signal = Some(Arc::new(signal));
-        self.log("info", format!("Cloudflare signaling resolved access endpoint: {endpoint}"));
-        match self.pair(&endpoint, code).await {
-            Ok(devices) => {
-                let _ = crate::config::save(&self.cfg);
-                Ok(devices)
+        let local = devices::local_subnets();
+        let ranked = crate::route::rank(endpoints, &local).await;
+        if ranked.is_empty() {
+            if let Some(signal) = self.signal.take() {
+                signal.close().await;
             }
-            Err(error) => {
-                if let Some(signal) = self.signal.take() {
-                    signal.close().await;
+            bail!("Signaling server did not provide a reachable access endpoint");
+        }
+        self.log(
+            "info",
+            format!(
+                "Cloudflare signaling resolved {} endpoint(s); best candidate: {}",
+                ranked.len(),
+                ranked[0]
+            ),
+        );
+        let mut last_error = None;
+        for endpoint in ranked {
+            match self.pair(&endpoint, code).await {
+                Ok(devices) => {
+                    let _ = crate::config::save(&self.cfg);
+                    return Ok(devices);
                 }
-                Err(error)
+                Err(error) => {
+                    self.log("warn", format!("Endpoint {endpoint} failed: {error}"));
+                    last_error = Some(error);
+                }
             }
         }
+        if let Some(signal) = self.signal.take() {
+            signal.close().await;
+        }
+        Err(last_error.unwrap_or_else(|| anyhow!("No reachable access endpoint")))
     }
 
     pub async fn pair(&mut self, address: &str, code: &str) -> Result<Vec<Device>> {

@@ -597,6 +597,26 @@ fn unexport_windows(busid: &str) -> Result<Vec<Device>> {
     Ok(after)
 }
 
+/// Local IPv4 addresses and their netmasks, excluding loopback.
+pub fn local_subnets() -> Vec<(std::net::Ipv4Addr, std::net::Ipv4Addr)> {
+    let mut result = Vec::new();
+    if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        for iface in interfaces {
+            if iface.is_loopback() {
+                continue;
+            }
+            if let if_addrs::IfAddr::V4(v4) = iface.addr {
+                if !v4.netmask.is_unspecified() {
+                    result.push((v4.ip, v4.netmask));
+                }
+            }
+        }
+    }
+    result.sort();
+    result.dedup();
+    result
+}
+
 pub fn local_addresses() -> Vec<String> {
     let mut result = Vec::new();
     if let Ok(interfaces) = if_addrs::get_if_addrs() {

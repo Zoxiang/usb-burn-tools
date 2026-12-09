@@ -55,6 +55,17 @@ Binding the certificate fingerprint to the pairing code prevents a LAN MITM: an 
   deleted when the access side disconnects.
 - The Worker never learns the pairing code and never carries USB/IP traffic.
 
+### Route selection
+
+- The access side publishes the configured public endpoint plus every
+  non-loopback LAN address, each with its own endpoint HMAC.
+- The use side probes all candidates in parallel. A same-subnet LAN address
+  (using the interface netmask) always wins; otherwise candidates are ranked by
+  TCP latency, with loopback/link-local/invalid addresses last.
+- Unreachable candidates are dropped when at least one candidate answers.
+- The full pairing handshake is attempted in rank order, so a LAN failure falls
+  back to the public endpoint automatically.
+
 ## 5. Device management (access side)
 
 **Linux**

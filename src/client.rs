@@ -4,7 +4,10 @@ use futures_util::{SinkExt, StreamExt};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::SignatureScheme;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::{
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
 use tokio::{net::TcpStream, sync::{mpsc, Mutex}};
 use tokio_rustls::{client::TlsStream, TlsConnector};
 use tokio_tungstenite::{tungstenite::{protocol::Role, Message}, WebSocketStream};
@@ -84,8 +87,12 @@ impl DirectClient {
         let connector = TlsConnector::from(Arc::new(config));
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| anyhow!("Invalid server name"))?;
-        let tcp = TcpStream::connect((host, port)).await?;
-        let tls = connector.connect(server_name, tcp).await?;
+        let tcp = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((host, port)))
+            .await
+            .map_err(|_| anyhow!("Connection to {host}:{port} timed out"))??;
+        let tls = tokio::time::timeout(Duration::from_secs(10), connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| anyhow!("TLS handshake with {host}:{port} timed out"))??;
         let ws = WebSocketStream::from_raw_socket(tls, Role::Client, None).await;
         let (sink, stream) = ws.split();
         let (tx, rx) = mpsc::channel(64);

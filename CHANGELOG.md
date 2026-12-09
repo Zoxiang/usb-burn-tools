@@ -3,6 +3,14 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.4.0
+
+- Publish all access-side LAN addresses alongside the configured public endpoint.
+- Prefer a same-subnet LAN route using the real interface netmask; otherwise
+  choose the lowest-latency reachable candidate.
+- Probe candidates in parallel and drop unreachable ones when possible.
+- Fall back to the next candidate automatically if a route fails the handshake.
+
 ## v1.3.0
 
 - Check GitHub Releases for a newer version from the CLI and web UI.

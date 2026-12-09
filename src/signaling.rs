@@ -1,7 +1,7 @@
 use crate::secure;
 use anyhow::{anyhow, bail, Result};
 use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     sync::{Arc, Mutex as StdMutex},
@@ -30,6 +30,14 @@ pub enum SignalEvent {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SignalInfo {
     pub salt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalEndpoint {
+    pub address: String,
+    pub hmac: String,
+    #[serde(default)]
+    pub kind: String,
 }
 
 fn http_url(base: &str) -> Result<url::Url> {
@@ -159,19 +167,37 @@ impl SignalingClient {
         Ok(())
     }
 
-    /// Connect as the access side and publish the direct endpoint for this pairing code.
-    pub async fn connect_access(base: &str, code: &str, endpoint: &str) -> Result<Self> {
+    /// Connect as the access side and publish all direct endpoints for this
+    /// pairing code. Each endpoint is authenticated with an HMAC derived from
+    /// the code, so the signaling server cannot substitute another address.
+    pub async fn connect_access(
+        base: &str,
+        code: &str,
+        endpoints: &[(String, String)],
+    ) -> Result<Self> {
+        if endpoints.is_empty() {
+            bail!("No access endpoints to publish");
+        }
         let salt = fetch_info(base).await?.salt;
         let scrypt_base = secure::scrypt_base(code, &salt)?;
         let hash = hex::encode(scrypt_base);
         let client = Self::open(base, "access", &hash, scrypt_base).await?;
         let endpoint_key = secure::derive_endpoint_key(&scrypt_base);
-        let hmac = secure::hmac_hex(&endpoint_key, endpoint);
+        let endpoints: Vec<SignalEndpoint> = endpoints
+            .iter()
+            .map(|(address, kind)| SignalEndpoint {
+                address: address.clone(),
+                hmac: secure::hmac_hex(&endpoint_key, address),
+                kind: kind.clone(),
+            })
+            .collect();
+        let primary = &endpoints[0];
         client
             .send_raw(serde_json::json!({
                 "type": "register",
-                "endpoint": endpoint,
-                "hmac": hmac,
+                "endpoint": primary.address,
+                "hmac": primary.hmac,
+                "endpoints": endpoints,
             }))
             .await?;
 
@@ -207,35 +233,69 @@ impl SignalingClient {
         if !registered {
             bail!("Signaling server did not acknowledge registration");
         }
-        *client.endpoint.lock().unwrap() = endpoint.to_string();
+        *client.endpoint.lock().unwrap() = primary.address.clone();
         Ok(client)
     }
 
-    /// Connect as the use side and resolve the access endpoint for this pairing code.
-    pub async fn connect_use(base: &str, code: &str) -> Result<(Self, String)> {
+    /// Connect as the use side and resolve all access endpoints for this pairing code.
+    pub async fn connect_use(base: &str, code: &str) -> Result<(Self, Vec<String>)> {
         let salt = fetch_info(base).await?.salt;
         let scrypt_base = secure::scrypt_base(code, &salt)?;
         let hash = hex::encode(scrypt_base);
         let client = Self::open(base, "use", &hash, scrypt_base).await?;
 
-        let mut endpoint: Option<String> = None;
+        let mut endpoints: Option<Vec<String>> = None;
         let wait = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
             while let Some(event) = client.recv_raw().await {
                 match event {
                     SignalEvent::Signal(value) => match value.get("type").and_then(|t| t.as_str()) {
                         Some("paired") => {
-                            let value_endpoint = value
-                                .get("endpoint")
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            let got = value.get("hmac").and_then(|h| h.as_str()).unwrap_or("");
                             let endpoint_key = secure::derive_endpoint_key(&scrypt_base);
-                            let expected = secure::hmac_hex(&endpoint_key, &value_endpoint);
-                            if got != expected {
-                                bail!("Signaling server returned an unverified access endpoint");
+                            let mut verified = Vec::new();
+                            if let Some(list) = value.get("endpoints").and_then(|e| e.as_array()) {
+                                for item in list {
+                                    let address = item
+                                        .get("address")
+                                        .and_then(|a| a.as_str())
+                                        .unwrap_or("");
+                                    let got = item
+                                        .get("hmac")
+                                        .and_then(|h| h.as_str())
+                                        .unwrap_or("");
+                                    if address.is_empty()
+                                        || got.len() != 64
+                                        || !got.eq_ignore_ascii_case(
+                                            &secure::hmac_hex(&endpoint_key, address),
+                                        )
+                                    {
+                                        continue;
+                                    }
+                                    if !verified.iter().any(|known| known == address) {
+                                        verified.push(address.to_string());
+                                    }
+                                    if verified.len() >= 16 {
+                                        break;
+                                    }
+                                }
                             }
-                            endpoint = Some(value_endpoint);
+                            if verified.is_empty() {
+                                let address = value
+                                    .get("endpoint")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("");
+                                let got = value.get("hmac").and_then(|h| h.as_str()).unwrap_or("");
+                                if !address.is_empty()
+                                    && got.eq_ignore_ascii_case(
+                                        &secure::hmac_hex(&endpoint_key, address),
+                                    )
+                                {
+                                    verified.push(address.to_string());
+                                }
+                            }
+                            if verified.is_empty() {
+                                bail!("Signaling server returned no verified access endpoints");
+                            }
+                            endpoints = Some(verified);
                             break;
                         }
                         Some("error") => {
@@ -258,9 +318,10 @@ impl SignalingClient {
             Ok(Err(error)) => return Err(error),
             Err(_) => bail!("Signaling pairing timed out (is the access side online?)"),
         }
-        let endpoint = endpoint.ok_or_else(|| anyhow!("Signaling server did not provide an endpoint"))?;
-        *client.endpoint.lock().unwrap() = endpoint.clone();
-        Ok((client, endpoint))
+        let endpoints =
+            endpoints.ok_or_else(|| anyhow!("Signaling server did not provide an endpoint"))?;
+        *client.endpoint.lock().unwrap() = endpoints[0].clone();
+        Ok((client, endpoints))
     }
 
     pub fn key_is_ready(&self) -> bool {

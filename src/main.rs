@@ -3,6 +3,7 @@ mod config;
 mod control;
 mod devices;
 mod http;
+mod route;
 mod secure;
 mod signaling;
 mod server;
@@ -414,7 +415,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             match role.to_lowercase().as_str() {
                 "access" => {
                     let endpoint = endpoint.unwrap_or_else(|| "127.0.0.1:9443".to_string());
-                    let client = signaling::SignalingClient::connect_access(&url, &code, &endpoint).await?;
+                    let endpoints = vec![(endpoint.clone(), "public".to_string())];
+                    let client =
+                        signaling::SignalingClient::connect_access(&url, &code, &endpoints).await?;
                     println!("Registered endpoint: {endpoint}");
                     if let Some(message) = send {
                         let value: Value = serde_json::from_str(&message)?;
@@ -431,8 +434,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     client.close().await;
                 }
                 "use" => {
-                    let (client, endpoint) = signaling::SignalingClient::connect_use(&url, &code).await?;
-                    println!("Resolved endpoint: {endpoint}");
+                    let (client, endpoints) =
+                        signaling::SignalingClient::connect_use(&url, &code).await?;
+                    println!("Resolved endpoints: {}", endpoints.join(", "));
                     if let Some(message) = send {
                         let value: Value = serde_json::from_str(&message)?;
                         client.send_signal(value).await?;

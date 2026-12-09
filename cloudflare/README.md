@@ -103,9 +103,13 @@ zusb-bridge signal --url https://zusb-bridge-signal.<account>.workers.dev \
 
 - `GET /api/info` → `{ "salt": "<hex>", "version": 1 }`
 - `WSS /signal?role=access|use&hash=<scrypt(code,salt)>`
-  - Access → Worker: `{ "type": "register", "endpoint": "host:port", "hmac": "<hex>" }`
-  - Worker → access: `{ "type": "registered", "endpoint": "host:port" }`
-  - Worker → use: `{ "type": "paired", "sessionId": "<uuid>", "endpoint": "host:port", "hmac": "<hex>" }`
+  - Access → Worker:
+    `{ "type": "register", "endpoint": "host:port", "hmac": "<hex>",
+       "endpoints": [{ "address": "host:port", "hmac": "<hex>", "kind": "lan|public" }] }`
+  - Worker → access: `{ "type": "registered", "endpoint": "host:port", "endpoints": [...] }`
+  - Worker → use:
+    `{ "type": "paired", "sessionId": "<uuid>", "endpoint": "host:port", "hmac": "<hex>",
+       "endpoints": [{ "address": "host:port", "hmac": "<hex>", "kind": "..." }] }`
   - Either side: `{ "type": "signal", "data": { "iv": "<base64>", "data": "<base64>" } }`
     (relayed verbatim to the other role; clients encrypt/decrypt)
   - Worker → peers: `{ "type": "peer_left", "role": "access|use" }`
@@ -113,6 +117,12 @@ zusb-bridge signal --url https://zusb-bridge-signal.<account>.workers.dev \
 
 A Durable Object (`Room`) is created per code hash. Only one access and one use
 socket are active per room; a reconnecting access side replaces a stale socket.
+
+The access side publishes every local address plus its public endpoint. Each
+entry carries an HMAC derived from the pairing code; the use side verifies every
+HMAC before using a candidate. The use side then probes the candidates in
+parallel and prefers a same-subnet LAN route, then another private address, then
+the public endpoint.
 
 ## Limitations
 

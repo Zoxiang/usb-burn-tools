@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.3.0)
+## Downloads (v1.4.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.3.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.4.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -132,11 +132,26 @@ zusb-bridge use \
 ```
 
 Cloudflare handles **only the rendezvous before the direct connection**: the
-access side publishes its endpoint under `scrypt(code, salt)`, the use side
-resolves it, and the endpoint is verified with an HMAC derived from the code.
+access side publishes its endpoints under `scrypt(code, salt)`, the use side
+resolves them, and every endpoint is verified with an HMAC derived from the code.
 USB/IP traffic still flows directly between the two clients; it never passes
 through Cloudflare. See [cloudflare/README.md](cloudflare/README.md) for the
 protocol, deployment details, and security model.
+
+### Route selection
+
+The access side publishes all of its addresses: the configured
+`--public-endpoint` plus every non-loopback LAN address. The use side probes the
+candidates in parallel and prefers, in order:
+
+1. A **same-subnet LAN address** (using the real interface netmask)
+2. Otherwise, the lowest-latency reachable candidate, private or public
+3. Loopback/link-local/invalid candidates last; unreachable candidates are
+   dropped when at least one candidate answers
+
+So if both devices are on the same LAN, the USB/IP traffic stays on the LAN even
+when a public endpoint is configured. If the LAN handshake fails, the client
+automatically tries the next candidate.
 
 ## CLI
 
