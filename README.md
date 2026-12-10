@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.11.0)
+## Downloads (v1.12.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.11.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.12.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -221,7 +221,9 @@ Share by index (or busid):
 zusb-bridge share 1
 ```
 
-The command shares the device and prints a case-sensitive alphanumeric token:
+The command shares the device, prints a case-sensitive alphanumeric token and
+returns immediately. If no access side is running, it starts one as a detached
+background process:
 
 ```text
 ZUSB15ERehu241btwgNBUv8FlXpVQrNOpwQmKIzvFHgenUMRXSvkpVQgnT
@@ -262,9 +264,10 @@ tunnel. No shell quoting is needed because the token contains only letters and
 digits. The legacy `zusb-bridge://connect?...` URL is still accepted for
 compatibility.
 
-`share` uses the running access instance if one exists. If none is running, it
-starts the access side in-process, prints the string and keeps serving the
-control API (this path requires root/administrator for USB export).
+`share` uses a running access instance if one exists (it scans ports
+8322-8335). If none is running, it starts a detached background access side,
+prints the token and exits. The background access side keeps serving the control
+API; view it with `zusb-bridge sessions` and stop it with `zusb-bridge stop-all`.
 
 > HDC/ADB devices that reset when USB/IP takes over are routed to the protocol
 > channel automatically by `share`, or explicitly with `share --service hdc|adb`.
@@ -310,6 +313,32 @@ zusb-bridge use --pair CODE --host IP:9443 --service adb
 
 If the HDC/ADB server starts after pairing, pair again so the service list is
 refreshed. The access side does not start these servers itself.
+
+## View current sessions
+
+`sessions` lists every local access/use instance and its shared devices,
+services and tunnels:
+
+```bash
+zusb-bridge sessions
+```
+
+```text
+Control API 127.0.0.1:8322
+  Role: access
+  Pairing code: Z3NHQW34
+  Listen: wss://0.0.0.0:9443/ws
+  Shared: (none)
+  Services: hdc (8710)
+
+Control API 127.0.0.1:8326
+  Role: use
+  Access side: 10.20.72.27:9443
+  Use devices: (none)
+  Service tunnel: hdc -> 127.0.0.1:18710
+```
+
+Use `zusb-bridge sessions --json` for machine-readable output.
 
 ## Stop all sharing and usage
 
@@ -367,6 +396,7 @@ zusb-bridge unshare 1-1
 zusb-bridge list
 zusb-bridge code --refresh
 zusb-bridge status
+zusb-bridge sessions
 zusb-bridge stop
 sudo zusb-bridge stop-all
 zusb-bridge diagnose

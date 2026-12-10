@@ -134,6 +134,12 @@ enum Commands {
         #[arg(long, default_value = "/usr/local/bin")]
         prefix: String,
     },
+    /// Show all local sharing and connection sessions
+    Sessions {
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop all local sharing and usage sessions
     StopAll,
     /// Check for a new GitHub release and optionally install it
@@ -306,16 +312,74 @@ fn service_connection_string(status: &state::Status, service_id: &str, port: u16
     })
 }
 
-async fn devices_for_share(cfg: &config::Config) -> anyhow::Result<Vec<devices::Device>> {
-    if let Ok(value) = control::request(cfg.control_port, "GET", "/api/devices", None).await {
-        if let Some(value) = value.get("devices").cloned() {
-            if let Ok(devices) = serde_json::from_value::<Vec<devices::Device>>(value) {
-                return Ok(devices);
-            }
+async fn find_control_port(cfg: &config::Config) -> Option<u16> {
+    let mut ports: Vec<u16> = (8322..=8335).collect();
+    ports.push(cfg.control_port);
+    ports.sort();
+    ports.dedup();
+    for port in ports {
+        if control::request(port, "GET", "/api/status", None)
+            .await
+            .is_ok()
+        {
+            return Some(port);
         }
     }
-    let mut state = AppState::new(cfg.clone());
-    state.list_access_devices().await
+    None
+}
+
+fn spawn_background_access(cfg: &config::Config) -> anyhow::Result<()> {
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(executable);
+    command
+        .arg("access")
+        .arg("--listen-port")
+        .arg(cfg.listen_port.to_string());
+    command.stdin(std::process::Stdio::null());
+    command.stdout(std::process::Stdio::null());
+    command.stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0000_0200 | 0x0000_0008);
+    }
+    command.spawn()?;
+    Ok(())
+}
+
+async fn ensure_control_port(cfg: &config::Config) -> anyhow::Result<u16> {
+    if let Some(port) = find_control_port(cfg).await {
+        return Ok(port);
+    }
+    spawn_background_access(cfg)?;
+    for _ in 0..100 {
+        if control::request(cfg.control_port, "GET", "/api/status", None)
+            .await
+            .is_ok()
+        {
+            return Ok(cfg.control_port);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!(
+        "background access side did not start on 127.0.0.1:{}",
+        cfg.control_port
+    )
+}
+
+async fn status_from(port: u16) -> anyhow::Result<state::Status> {
+    let value = control::request(port, "GET", "/api/status", None).await?;
+    Ok(serde_json::from_value(value["status"].clone())?)
+}
+
+async fn devices_for_share(port: u16) -> anyhow::Result<Vec<devices::Device>> {
+    let value = control::request(port, "GET", "/api/devices", None).await?;
+    Ok(serde_json::from_value(value["devices"].clone())?)
 }
 
 fn print_status(status: &state::Status) {
@@ -565,110 +629,50 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     anyhow::bail!("--service cannot be combined with a device selector");
                 }
                 let cfg = config::load();
-                if let Ok(status_value) =
-                    control::request(cfg.control_port, "GET", "/api/status", None).await
-                {
-                    let status: state::Status =
-                        serde_json::from_value(status_value["status"].clone())?;
-                    let port = ensure_debug_service(service)?;
-                    println!("{}", service_connection_string(&status, service, port));
-                    return Ok(());
-                }
-
-                let mut state = AppState::new(cfg.clone());
-                state.start_access().await?;
-                let status = state.status();
-                let port = ensure_debug_service(service)?;
-                println!("{}", service_connection_string(&status, service, port));
-                let shared = Arc::new(Mutex::new(state));
-                return http::serve(shared, cfg.control_port, false).await;
+                let control_port = ensure_control_port(&cfg).await?;
+                let status = status_from(control_port).await?;
+                let service_port = ensure_debug_service(service)?;
+                println!(
+                    "{}",
+                    service_connection_string(&status, service, service_port)
+                );
+                return Ok(());
             }
 
             if selectors.is_empty() {
                 anyhow::bail!("share requires a device index from `list` or a busid");
             }
             let cfg = config::load();
-
-            // Use the running access instance when available.
-            if let Ok(status_value) =
-                control::request(cfg.control_port, "GET", "/api/status", None).await
-            {
-                let devices = devices_for_share(&cfg).await?;
-                let status: state::Status =
-                    serde_json::from_value(status_value["status"].clone())?;
-                let mut strings = Vec::new();
-                for selector in selectors {
-                    let busid = resolve_selector(&devices, &selector)?;
-                    let device = devices.iter().find(|device| device.busid == busid).cloned();
-                    let mut routed_service = None;
-                    if !usbip {
-                        let holders = holders_for(&busid);
-                        for (_pid, command) in &holders {
-                            let command = command.to_ascii_lowercase();
-                            if command.contains("hdc") || command.contains("adb") {
-                                routed_service = Some(if command.contains("hdc") { "hdc" } else { "adb" });
-                                break;
-                            }
-                        }
-                        if routed_service.is_none() && device.as_ref().is_some_and(is_hdc_device) {
-                            routed_service = Some("hdc");
-                        }
-                        if let Some(service_id) = routed_service {
-                            let port = ensure_debug_service(service_id)?;
-                            strings.push(service_connection_string(&status, service_id, port));
-                            continue;
-                        }
-                        if !holders.is_empty() {
-                            anyhow::bail!(
-                                "Device {busid} is held by a local process; use --usbip --force or the matching HDC/ADB service"
-                            );
-                        }
-                    }
-                    control::request(
-                        cfg.control_port,
-                        "POST",
-                        "/api/access/share",
-                        Some(serde_json::json!({
-                            "busid": busid,
-                            "shared": true,
-                            "force": force,
-                        })),
-                    )
-                    .await?;
-                    strings.push(connection_string(&status, &busid));
-                }
-                for string in strings {
-                    println!("{string}");
-                }
-                return Ok(());
-            }
-
-            // No running instance: start one in-process, share, then keep
-            // serving the control API so the use side can connect.
-            let mut state = AppState::new(cfg.clone());
-            state.start_access().await?;
-            let devices = state.list_access_devices().await?;
+            let control_port = ensure_control_port(&cfg).await?;
+            let devices = devices_for_share(control_port).await?;
+            let status = status_from(control_port).await?;
             let mut strings = Vec::new();
             for selector in selectors {
                 let busid = resolve_selector(&devices, &selector)?;
-                let status = state.status();
-                let device = devices.iter().find(|device| device.busid == busid).cloned();
+                let device = devices
+                    .iter()
+                    .find(|device| device.busid == busid)
+                    .cloned();
                 let mut routed_service = None;
                 if !usbip {
                     let holders = holders_for(&busid);
                     for (_pid, command) in &holders {
                         let command = command.to_ascii_lowercase();
                         if command.contains("hdc") || command.contains("adb") {
-                            routed_service = Some(if command.contains("hdc") { "hdc" } else { "adb" });
+                            routed_service =
+                                Some(if command.contains("hdc") { "hdc" } else { "adb" });
                             break;
                         }
                     }
-                    if routed_service.is_none() && device.as_ref().is_some_and(is_hdc_device) {
+                    if routed_service.is_none()
+                        && device.as_ref().is_some_and(is_hdc_device)
+                    {
                         routed_service = Some("hdc");
                     }
                     if let Some(service_id) = routed_service {
-                        let port = ensure_debug_service(service_id)?;
-                        strings.push(service_connection_string(&status, service_id, port));
+                        let service_port = ensure_debug_service(service_id)?;
+                        strings
+                            .push(service_connection_string(&status, service_id, service_port));
                         continue;
                     }
                     if !holders.is_empty() {
@@ -677,15 +681,112 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         );
                     }
                 }
-                state.set_shared(&busid, true, force).await?;
-                let status = state.status();
+                control::request(
+                    control_port,
+                    "POST",
+                    "/api/access/share",
+                    Some(serde_json::json!({
+                        "busid": busid,
+                        "shared": true,
+                        "force": force,
+                    })),
+                )
+                .await?;
                 strings.push(connection_string(&status, &busid));
             }
             for string in strings {
                 println!("{string}");
             }
-            let shared = Arc::new(Mutex::new(state));
-            http::serve(shared, cfg.control_port, false).await
+            Ok(())
+        }
+        Commands::Sessions { json } => {
+            let cfg = config::load();
+            let mut ports: Vec<u16> = (8322..=8335).collect();
+            ports.push(cfg.control_port);
+            ports.sort();
+            ports.dedup();
+            let mut sessions = Vec::new();
+            for port in ports {
+                if let Ok(status) = status_from(port).await {
+                    sessions.push((port, status));
+                }
+            }
+            if json {
+                let value: Vec<Value> = sessions
+                    .iter()
+                    .map(|(port, status)| {
+                        serde_json::json!({ "controlPort": port, "status": status })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                return Ok(());
+            }
+            if sessions.is_empty() {
+                println!("No zusb-bridge sessions found");
+            }
+            for (port, status) in &sessions {
+                println!("Control API 127.0.0.1:{port}");
+                println!(
+                    "  Role: {}",
+                    if status.role.is_empty() {
+                        "(none)"
+                    } else {
+                        status.role.as_str()
+                    }
+                );
+                if status.access_running {
+                    println!("  Pairing code: {}", status.pairing_code);
+                    println!("  Listen: wss://0.0.0.0:{}/ws", status.listen_port);
+                    println!(
+                        "  Shared: {}",
+                        if status.shared.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            status
+                                .shared
+                                .iter()
+                                .map(|device| device.busid.clone())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        }
+                    );
+                    if !status.services.is_empty() {
+                        println!(
+                            "  Services: {}",
+                            status
+                                .services
+                                .iter()
+                                .map(|service| format!("{} ({})", service.id, service.port))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                    }
+                }
+                if status.use_paired {
+                    println!("  Access side: {}", status.access_address);
+                    println!(
+                        "  Use devices: {}",
+                        if status.use_devices.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            status
+                                .use_devices
+                                .iter()
+                                .map(|device| device.busid.clone())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        }
+                    );
+                    for tunnel in &status.service_tunnels {
+                        println!(
+                            "  Service tunnel: {} -> 127.0.0.1:{}",
+                            tunnel.id, tunnel.local_port
+                        );
+                    }
+                }
+                println!();
+            }
+            Ok(())
         }
         Commands::Connect { value } => {
             let info = share::decode(&value)?;

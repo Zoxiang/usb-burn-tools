@@ -3,6 +3,15 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.12.0
+
+- `share` no longer occupies the foreground: it starts a detached background
+  access side when none is running, prints the token and exits.
+- Add `zusb-bridge sessions` to list current access/use sessions, shared
+  devices, services and service tunnels, with `--json`.
+- `share` scans ports 8322-8335 for an existing access instance before starting
+  a new one.
+
 ## v1.11.0
 
 - Replace the URL-style connection string with a case-sensitive alphanumeric
