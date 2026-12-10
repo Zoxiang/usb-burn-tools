@@ -3,6 +3,14 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.6.0
+
+- Add `zusb-bridge diagnose` for a single batch report: program/config,
+  privileges, USB/IP dependencies, devices, holders, network/signaling and updates.
+- Add `--busid`, `--test-export`, `--no-network` and `--json`.
+- The export test records driver state and kernel log lines, detects
+  device-initiated re-enumeration, and restores the device afterwards.
+
 ## v1.5.2
 
 - Release the generic `usb` driver before retrying `usbip bind`, fixing devices

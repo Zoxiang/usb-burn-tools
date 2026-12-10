@@ -2,6 +2,7 @@ mod client;
 mod config;
 mod control;
 mod devices;
+mod diagnose;
 mod http;
 #[cfg(target_os = "windows")]
 mod gui;
@@ -88,6 +89,21 @@ enum Commands {
         refresh: bool,
     },
     Doctor,
+    /// Run a full diagnostic report
+    Diagnose {
+        /// Focus on one device busid
+        #[arg(long)]
+        busid: Option<String>,
+        /// Perform a real bind/unbind test (requires root; may reset the device)
+        #[arg(long)]
+        test_export: bool,
+        /// Skip network checks
+        #[arg(long)]
+        no_network: bool,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
     Stop,
     /// Check for a new GitHub release and optionally install it
     Update {
@@ -498,6 +514,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 info.latest, installed.size, installed.path
             );
             println!("Restart zusb-bridge to apply the update.");
+            Ok(())
+        }
+        Commands::Diagnose {
+            busid,
+            test_export,
+            no_network,
+            json,
+        } => {
+            let args = diagnose::DiagnoseArgs {
+                busid,
+                test_export,
+                no_network,
+            };
+            let report = diagnose::run(args).await?;
+            diagnose::print_report(&report, json);
             Ok(())
         }
         Commands::Doctor => {

@@ -114,7 +114,19 @@ does not use a browser or WebView. `gui --web` keeps the browser UI.
 - Cloudflare signaling is unauthenticated by design: a valid code is required to
   complete the direct handshake or forge the endpoint HMAC.
 
-## 9. Update checks
+## 9. Diagnostics
+
+- `zusb-bridge diagnose` runs one report covering program/version, config,
+  privileges, USB/IP dependencies, devices, holders, network/signaling and
+  updates.
+- `--busid` focuses on one device; `--test-export` performs a real
+  `usbip bind`/`unbind` cycle as root, records the driver and kernel log, and
+  restores the device.
+- If `usbip-host` registers and the device immediately disconnects and
+  re-enumerates, the report classifies it as a device-initiated reset and
+  suggests HDC keepalive, HDC TCP mode or fastboot/Loader mode.
+
+## 10. Update checks
 
 - Query `GET https://api.github.com/repos/Zoxiang/zusb-bridge/releases/latest`
   and compare the tag with `CARGO_PKG_VERSION` (semver).
@@ -128,7 +140,7 @@ does not use a browser or WebView. `gui --web` keeps the browser UI.
 - Checks are cached for five minutes to stay below the unauthenticated GitHub
   API rate limit.
 
-## 10. Roadmap
+## 11. Roadmap
 
 - LAN discovery (UDP/mDNS).
 - Multiple simultaneous attach sessions.

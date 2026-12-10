@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.5.2)
+## Downloads (v1.6.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.5.2
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.6.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -174,6 +174,34 @@ zusb-bridge.exe gui --web
 The access side still needs administrator rights for `usbipd bind`. Run the
 executable as administrator, or use `sudo`/elevation for the CLI.
 
+## Diagnostic mode
+
+`diagnose` runs one batch report covering the program, USB/IP dependencies,
+devices, optional real bind test, network/signaling and update status:
+
+```bash
+# Read-only report
+zusb-bridge diagnose
+
+# Focus on one device
+zusb-bridge diagnose --busid 1-1
+
+# Perform a real bind/unbind test (requires root; may reset the device)
+sudo zusb-bridge diagnose --busid 1-1 --test-export
+
+# Machine-readable report
+zusb-bridge diagnose --json > report.json
+
+# Skip network checks
+zusb-bridge diagnose --no-network
+```
+
+The export test records the driver before/after `usbip bind`, checks whether the
+device stays exported, captures matching kernel log lines and restores the
+device afterwards. If the device disconnects immediately after `usbip-host`
+registers, the report marks it as a device-initiated reset and suggests HDC
+keepalive, HDC TCP mode or fastboot/Loader mode.
+
 ## CLI
 
 ```bash
@@ -185,6 +213,7 @@ zusb-bridge list
 zusb-bridge code --refresh
 zusb-bridge status
 zusb-bridge stop
+zusb-bridge diagnose
 
 # Use side (direct)
 zusb-bridge use --pair ABCD1234 --host 192.0.2.10:9443 --attach 1-1

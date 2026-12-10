@@ -57,6 +57,10 @@ fn base_dir() -> PathBuf {
     }
 }
 
+pub fn path() -> PathBuf {
+    config_path()
+}
+
 fn config_path() -> PathBuf {
     if let Ok(path) = std::env::var("USB_BURN_CONFIG") {
         return PathBuf::from(path);
