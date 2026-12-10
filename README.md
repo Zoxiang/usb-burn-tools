@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.8.1)
+## Downloads (v1.9.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.8.1
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.9.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -231,24 +231,44 @@ The string contains the signaling URL, the shared WSS port, the pairing code and
 the device busid. If no signaling URL is configured, it contains the direct
 access address instead.
 
+If the selected device is held by `hdc` or `adb`, `share` automatically routes
+it to the HDC/ADB protocol channel instead of USB/IP. No need to kill hdc/adb
+and no USB driver reset:
+
+```text
+zusb-bridge://connect?access=192.168.0.10%3A9443&service=hdc&port=8710&code=ABCD1234
+```
+
+Use `--service` to select a protocol service explicitly, or `--usbip` to force
+USB/IP sharing:
+
+```bash
+zusb-bridge share --service hdc
+zusb-bridge share --service adb
+zusb-bridge share --usbip 1
+```
+
 On the use side:
 
 ```bash
-zusb-bridge connect 'zusb-bridge://connect?signal=...&port=9443&code=ABCD1234&busid=1-1'
+zusb-bridge connect 'zusb-bridge://connect?...&busid=1-1'
+# or for HDC:
+zusb-bridge connect 'zusb-bridge://connect?...&service=hdc&port=8710&code=ABCD1234'
 # alias:
 zusb-bridge conn 'zusb-bridge://...'
 ```
 
-`connect` pairs through signaling (with direct fallback), attaches the device and
-keeps running to hold the tunnel. Quote the string in the shell because it
-contains `&`.
+`connect` pairs through signaling (with direct fallback). For a USB device it
+attaches the device; for `service=hdc|adb` it starts the local protocol tunnel
+and prints the port and environment variable. It keeps running to hold the
+tunnel. Quote the string in the shell because it contains `&`.
 
 `share` uses the running access instance if one exists. If none is running, it
 starts the access side in-process, prints the string and keeps serving the
 control API (this path requires root/administrator for USB export).
 
-> HDC/ADB devices that reset when USB/IP takes over should use the protocol
-> sharing in v1.7.0 instead: `zusb-bridge use --service hdc|adb`.
+> HDC/ADB devices that reset when USB/IP takes over are routed to the protocol
+> channel automatically by `share`, or explicitly with `share --service hdc|adb`.
 
 ## HDC/ADB protocol sharing
 

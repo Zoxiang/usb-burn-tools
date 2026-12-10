@@ -3,6 +3,14 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.9.0
+
+- `share` now detects devices held by hdc/adb and routes them to the HDC/ADB
+  protocol channel instead of USB/IP, so hdc/adb no longer need to be killed.
+- Add `share --service hdc|adb` and `share --usbip` for explicit selection.
+- `connect` starts the protocol service tunnel for `service=` connection strings
+  and prints the local port and environment variable.
+
 ## v1.8.1
 
 - Add `zusb-bridge install` to place a symlink (or copy) in `/usr/local/bin`,

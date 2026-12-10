@@ -85,6 +85,12 @@ enum Commands {
         selectors: Vec<String>,
         #[arg(long)]
         force: bool,
+        /// Force USB/IP sharing even when an HDC/ADB service is detected
+        #[arg(long)]
+        usbip: bool,
+        /// Share a protocol service instead of a USB device (hdc|adb)
+        #[arg(long)]
+        service: Option<String>,
     },
     /// Connect using a share string (alias: conn)
     #[command(alias = "conn")]
@@ -196,7 +202,22 @@ fn resolve_selector(devices: &[devices::Device], selector: &str) -> anyhow::Resu
     Ok(selector.to_string())
 }
 
-fn connection_string(status: &state::Status, busid: &str) -> String {
+fn holders_for(busid: &str) -> Vec<(u32, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        devices::device_holders(busid)
+            .into_iter()
+            .map(|holder| (holder.pid, holder.cmd))
+            .collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = busid;
+        Vec::new()
+    }
+}
+
+fn signal_access(status: &state::Status) -> (Option<String>, Option<String>) {
     let signal = if status.signal_url.trim().is_empty() {
         None
     } else {
@@ -211,12 +232,30 @@ fn connection_string(status: &state::Status, busid: &str) -> String {
             .find(|ip| !ip.starts_with("169.254."))
             .map(|ip| format!("{ip}:{}", status.listen_port))
     };
+    (signal, access)
+}
+
+fn connection_string(status: &state::Status, busid: &str) -> String {
+    let (signal, access) = signal_access(status);
     share::encode(&share::ConnectString {
         signal,
         access,
         port: status.listen_port,
         code: status.pairing_code.clone(),
         busid: busid.to_string(),
+        service: None,
+    })
+}
+
+fn service_connection_string(status: &state::Status, service_id: &str, port: u16) -> String {
+    let (signal, access) = signal_access(status);
+    share::encode(&share::ConnectString {
+        signal,
+        access,
+        port,
+        code: status.pairing_code.clone(),
+        busid: String::new(),
+        service: Some(service_id.to_string()),
     })
 }
 
@@ -468,7 +507,59 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Commands::Share { selectors, force } => {
+        Commands::Share {
+            selectors,
+            force,
+            usbip,
+            service,
+        } => {
+            if let Some(service) = &service {
+                if !selectors.is_empty() {
+                    anyhow::bail!("--service cannot be combined with a device selector");
+                }
+                let cfg = config::load();
+                if let Ok(status_value) =
+                    control::request(cfg.control_port, "GET", "/api/status", None).await
+                {
+                    let status: state::Status =
+                        serde_json::from_value(status_value["status"].clone())?;
+                    let service = status
+                        .services
+                        .iter()
+                        .find(|entry| entry.id == *service)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Service {service} is not available; start it on the access side first"
+                            )
+                        })?;
+                    println!(
+                        "{}",
+                        service_connection_string(&status, &service.id, service.port)
+                    );
+                    return Ok(());
+                }
+
+                let mut state = AppState::new(cfg.clone());
+                state.start_access().await?;
+                let status = state.status();
+                let service_entry = status
+                    .services
+                    .iter()
+                    .find(|entry| entry.id == *service)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Service {service} is not available; start it on the access side first"
+                        )
+                    })?
+                    .clone();
+                println!(
+                    "{}",
+                    service_connection_string(&status, &service_entry.id, service_entry.port)
+                );
+                let shared = Arc::new(Mutex::new(state));
+                return http::serve(shared, cfg.control_port, false).await;
+            }
+
             if selectors.is_empty() {
                 anyhow::bail!("share requires a device index from `list` or a busid");
             }
@@ -484,6 +575,31 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let mut strings = Vec::new();
                 for selector in selectors {
                     let busid = resolve_selector(&devices, &selector)?;
+                    let mut routed_service = false;
+                    if !usbip {
+                        let holders = holders_for(&busid);
+                        for (_pid, command) in &holders {
+                            let command = command.to_ascii_lowercase();
+                            if command.contains("hdc") || command.contains("adb") {
+                                let service_id = if command.contains("hdc") { "hdc" } else { "adb" };
+                                let service = status.services.iter().find(|entry| entry.id == service_id)
+                                    .ok_or_else(|| anyhow::anyhow!(
+                                        "Device {busid} is held by {service_id}, but the {service_id} server is not listening on the access side; start it first"
+                                    ))?;
+                                strings.push(service_connection_string(&status, &service.id, service.port));
+                                routed_service = true;
+                                break;
+                            }
+                        }
+                        if routed_service {
+                            continue;
+                        }
+                        if !holders.is_empty() {
+                            anyhow::bail!(
+                                "Device {busid} is held by a local process; use --usbip --force or the matching HDC/ADB service"
+                            );
+                        }
+                    }
                     control::request(
                         cfg.control_port,
                         "POST",
@@ -511,6 +627,32 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let mut strings = Vec::new();
             for selector in selectors {
                 let busid = resolve_selector(&devices, &selector)?;
+                let status = state.status();
+                let mut routed_service = false;
+                if !usbip {
+                    let holders = holders_for(&busid);
+                    for (_pid, command) in &holders {
+                        let command = command.to_ascii_lowercase();
+                        if command.contains("hdc") || command.contains("adb") {
+                            let service_id = if command.contains("hdc") { "hdc" } else { "adb" };
+                            let service = status.services.iter().find(|entry| entry.id == service_id)
+                                .ok_or_else(|| anyhow::anyhow!(
+                                    "Device {busid} is held by {service_id}, but the {service_id} server is not listening on the access side; start it first"
+                                ))?;
+                            strings.push(service_connection_string(&status, &service.id, service.port));
+                            routed_service = true;
+                            break;
+                        }
+                    }
+                    if routed_service {
+                        continue;
+                    }
+                    if !holders.is_empty() {
+                        anyhow::bail!(
+                            "Device {busid} is held by a local process; use --usbip --force or the matching HDC/ADB service"
+                        );
+                    }
+                }
                 state.set_shared(&busid, true, force).await?;
                 let status = state.status();
                 strings.push(connection_string(&status, &busid));
@@ -560,10 +702,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 anyhow::bail!("Connection string has neither a signaling URL nor an access address");
             };
-            state.attach(&info.busid).await?;
             println!(
-                "Connected {}; shared devices: {}",
-                info.busid,
+                "Paired; shared devices: {}",
                 paired
                     .devices
                     .iter()
@@ -571,6 +711,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            if let Some(service) = &info.service {
+                let local_port = state.start_service(service).await?;
+                println!("Service {service} listening on 127.0.0.1:{local_port}");
+                match service.as_str() {
+                    "hdc" => println!("Set OHOS_HDC_SERVER_PORT={local_port}"),
+                    "adb" => println!("Set ANDROID_ADB_SERVER_PORT={local_port}"),
+                    _ => {}
+                }
+            } else {
+                state.attach(&info.busid).await?;
+                println!("Connected {}", info.busid);
+            }
             println!("Control API: http://127.0.0.1:{}", cfg.control_port);
             let shared = Arc::new(Mutex::new(state));
             http::serve(shared, cfg.control_port, false).await

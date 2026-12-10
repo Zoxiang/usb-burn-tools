@@ -52,6 +52,7 @@ pub struct Status {
     pub service_tunnels: Vec<ServiceTunnelStatus>,
     pub access_address: String,
     pub tunnel_port: u16,
+    pub services: Vec<Service>,
     pub signal_url: String,
     pub signal_state: String,
     pub signal_endpoint: String,
@@ -178,6 +179,7 @@ impl AppState {
                 .collect(),
             access_address: self.cfg.access_address.clone(),
             tunnel_port: self.cfg.tunnel_port,
+            services: devices::services(),
             signal_url: self.cfg.signal_url.clone(),
             signal_state: if self.signal.is_some() {
                 "connected".into()
