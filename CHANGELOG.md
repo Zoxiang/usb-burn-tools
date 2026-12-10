@@ -3,6 +3,14 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.10.0
+
+- Add `zusb-bridge stop-all` to stop every local control API instance on
+  ports 8322-8335, unshare exported devices, detach imported ports and
+  terminate remaining access/use/connect/gui processes.
+- Make `/api/stop` exit the process after stopping, so `zusb-bridge stop`
+  frees the listening port.
+
 ## v1.9.0
 
 - `share` now detects devices held by hdc/adb and routes them to the HDC/ADB

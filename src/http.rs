@@ -281,6 +281,10 @@ async fn api_doctor(State(state): State<Shared>) -> Response {
 async fn api_stop(State(state): State<Shared>) -> Response {
     let mut state = state.lock().await;
     state.stop().await;
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        std::process::exit(0);
+    });
     ok(json!({ "ok": true }))
 }
 

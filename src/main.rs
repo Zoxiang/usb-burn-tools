@@ -20,7 +20,7 @@ use serde_json::Value;
 use state::AppState;
 use std::{
     io::{self, Write},
-    process::exit,
+    process::{exit, Command},
     sync::Arc,
 };
 use tokio::sync::Mutex;
@@ -131,6 +131,8 @@ enum Commands {
         #[arg(long, default_value = "/usr/local/bin")]
         prefix: String,
     },
+    /// Stop all local sharing and usage sessions
+    StopAll,
     /// Check for a new GitHub release and optionally install it
     Update {
         /// Only check; do not download or install
@@ -866,6 +868,84 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 anyhow::bail!("system install is only implemented on Unix");
             }
             #[cfg(unix)]
+            Ok(())
+        }
+        Commands::StopAll => {
+            let cfg = config::load();
+            let mut ports: Vec<u16> = (8322..=8335).collect();
+            ports.push(cfg.control_port);
+            ports.sort();
+            ports.dedup();
+
+            let mut stopped = 0;
+            for port in ports {
+                if control::request(port, "GET", "/api/status", None)
+                    .await
+                    .is_ok()
+                {
+                    match control::request(port, "POST", "/api/stop", None).await {
+                        Ok(_) => {
+                            println!("Stopped control API on 127.0.0.1:{port}");
+                            stopped += 1;
+                        }
+                        Err(error) => eprintln!("Failed to stop 127.0.0.1:{port}: {error}"),
+                    }
+                }
+            }
+
+            let devices = devices::list_devices();
+            for device in devices.iter().filter(|device| device.exported) {
+                match devices::unexport_device(&device.busid) {
+                    Ok(_) => println!("Unshared {}", device.busid),
+                    Err(error) => eprintln!("Failed to unshare {}: {error}", device.busid),
+                }
+            }
+
+            let usbip = if cfg.usbip_exe.is_empty() {
+                "usbip"
+            } else {
+                cfg.usbip_exe.as_str()
+            };
+            if let Ok(output) = Command::new(usbip).arg("port").output() {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                for line in text.lines() {
+                    let Some(rest) = line.trim().strip_prefix("Port ") else {
+                        continue;
+                    };
+                    let Some(port) = rest.split([':', ' ']).next() else {
+                        continue;
+                    };
+                    if port.is_empty() {
+                        continue;
+                    }
+                    match Command::new(usbip).args(["detach", "-p", port]).output() {
+                        Ok(output) if output.status.success() => {
+                            println!("Detached port {port}")
+                        }
+                        Ok(output) => eprintln!(
+                            "Failed to detach {port}: {}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        ),
+                        Err(error) => eprintln!("Failed to detach {port}: {error}"),
+                    }
+                }
+            }
+
+            #[cfg(unix)]
+            {
+                let _ = Command::new("pkill")
+                    .args(["-f", "zusb-bridge (access|use|connect|gui)"])
+                    .output();
+            }
+
+            if stopped == 0 {
+                println!("No running zusb-bridge control API found");
+            }
             Ok(())
         }
         Commands::Update { check, yes } => {

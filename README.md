@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.9.0)
+## Downloads (v1.10.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.9.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.10.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -312,6 +312,24 @@ zusb-bridge use --pair CODE --host IP:9443 --service adb
 If the HDC/ADB server starts after pairing, pair again so the service list is
 refreshed. The access side does not start these servers itself.
 
+## Stop all sharing and usage
+
+`stop-all` cleans up every local zusb-bridge session on this machine:
+
+```bash
+sudo zusb-bridge stop-all
+```
+
+It:
+
+- stops every local control API instance found on ports 8322-8335
+- unshares exported devices
+- detaches imported USB/IP ports
+- terminates remaining `access`/`use`/`connect`/`gui` processes
+
+`zusb-bridge stop` stops the configured instance and exits the process; use
+`stop-all` when several instances or test ports are running.
+
 ## Diagnostic mode
 
 `diagnose` runs one batch report covering the program, USB/IP dependencies,
@@ -351,6 +369,7 @@ zusb-bridge list
 zusb-bridge code --refresh
 zusb-bridge status
 zusb-bridge stop
+sudo zusb-bridge stop-all
 zusb-bridge diagnose
 
 # Use side (direct)
