@@ -201,6 +201,16 @@ fn print_devices(devices: &[devices::Device]) {
     }
 }
 
+fn free_control_port(start: u16) -> u16 {
+    for offset in 0..10u16 {
+        let port = start.saturating_add(offset);
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    start
+}
+
 fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(
         &format!("127.0.0.1:{port}").parse().unwrap(),
@@ -848,9 +858,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 state.attach(&info.busid).await?;
                 println!("Connected {}", info.busid);
             }
-            println!("Control API: http://127.0.0.1:{}", cfg.control_port);
+            let control_port = free_control_port(cfg.control_port);
+            println!("Control API: http://127.0.0.1:{control_port}");
             let shared = Arc::new(Mutex::new(state));
-            http::serve(shared, cfg.control_port, false).await
+            http::serve(shared, control_port, false).await
         }
         Commands::Unshare { busids } => {
             let cfg = config::load();

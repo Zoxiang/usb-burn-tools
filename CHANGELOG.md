@@ -3,6 +3,12 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.13.0
+
+- `use` and `connect` automatically pick a free control API port in 8322-8331
+  when the configured port is busy, so the HDC/ADB tunnel keeps running even if
+  a GUI/access instance already uses 8322.
+
 ## v1.12.0
 
 - `share` no longer occupies the foreground: it starts a detached background

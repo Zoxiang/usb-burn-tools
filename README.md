@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.12.0)
+## Downloads (v1.13.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.12.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.13.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -260,9 +260,18 @@ zusb-bridge conn ZUSB1...
 `connect` decodes the token, pairs through signaling (with direct fallback), and
 then either attaches the USB device or starts the HDC/ADB protocol tunnel. It
 prints the local port and environment variable and keeps running to hold the
-tunnel. No shell quoting is needed because the token contains only letters and
-digits. The legacy `zusb-bridge://connect?...` URL is still accepted for
-compatibility.
+tunnel. If the default control port 8322 is busy, it automatically picks a free
+port in 8322-8331 and prints the actual URL. No shell quoting is needed because
+the token contains only letters and digits. The legacy
+`zusb-bridge://connect?...` URL is still accepted for compatibility.
+
+The environment variable printed by `connect` is a hint: set it in the **same
+PowerShell window** before running the vendor client:
+
+```powershell
+$env:OHOS_HDC_SERVER_PORT = "18710"
+hdc list targets
+```
 
 `share` uses a running access instance if one exists (it scans ports
 8322-8335). If none is running, it starts a detached background access side,
