@@ -52,7 +52,6 @@ enum Action {
 
 enum UiEvent {
     Status(Box<Status>),
-    Devices(Vec<Device>),
     Logs(Vec<LogEntry>),
     ActionResult {
         label: String,
@@ -176,9 +175,9 @@ impl GuiApp {
                     if matches!(self.error.as_deref(), Some("无法连接本地控制 API")) {
                         self.error = None;
                     }
+                    self.devices = status.access_devices.clone();
                     self.status = Some(*status);
                 }
-                UiEvent::Devices(devices) => self.devices = devices,
                 UiEvent::Logs(logs) => self.logs = logs,
                 UiEvent::ActionResult { label, result } => {
                     self.busy = None;
@@ -651,11 +650,6 @@ fn poller(port: u16, sender: mpsc::Sender<UiEvent>) {
             }
         };
         if online {
-            if let Ok(value) = http_json(port, "GET", "/api/devices", None, 5) {
-                if let Ok(devices) = serde_json::from_value::<Vec<Device>>(value["devices"].clone()) {
-                    let _ = sender.send(UiEvent::Devices(devices));
-                }
-            }
             if let Ok(value) = http_json(port, "GET", "/api/logs", None, 5) {
                 if let Ok(logs) = serde_json::from_value::<Vec<LogEntry>>(value["logs"].clone()) {
                     let _ = sender.send(UiEvent::Logs(logs));

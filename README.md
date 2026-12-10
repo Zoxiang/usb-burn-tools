@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.5.0)
+## Downloads (v1.5.1)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.5.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.5.1
 
 | Platform | File | Notes |
 |---|---|---|
