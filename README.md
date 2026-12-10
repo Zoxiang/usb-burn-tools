@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.14.0)
+## Downloads (v1.14.1)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.14.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.14.1
 
 | Platform | File | Notes |
 |---|---|---|
@@ -214,6 +214,10 @@ zusb-bridge list
 1    1-1        2207:5000   composite        no     Spacemit "HDC Device"
 2    1-10       0e8d:7961   composite        no     MediaTek Inc. Wireless_Device
 ```
+
+The `SHARED` column only reflects USB/IP export. HDC/ADB devices are shared
+through their debug service channel; `share` prints a note and `sessions` shows
+the service. USB/IP `SHARED` stays `no` for those devices.
 
 Share by index (or busid):
 

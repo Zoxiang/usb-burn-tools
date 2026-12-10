@@ -3,6 +3,12 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.14.1
+
+- Clarify that HDC/ADB devices are shared through the debug service channel:
+  `list` prints a note and `share` prints the routing to stderr.
+- The USB/IP `SHARED` column remains `no` for HDC/ADB service shares.
+
 ## v1.14.0
 
 - Every `share` token now embeds a random 128-bit share ID, so each share

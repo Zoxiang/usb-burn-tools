@@ -199,6 +199,10 @@ fn print_devices(devices: &[devices::Device]) {
             device.product
         );
     }
+    if devices.iter().any(is_hdc_device) && devices::services().iter().any(|service| service.id == "hdc") {
+        println!("Note: HDC devices are shared through the HDC service channel, not USB/IP.");
+        println!("      The SHARED column only reflects USB/IP export; see `zusb-bridge sessions`.");
+    }
 }
 
 fn free_control_port(start: u16) -> u16 {
@@ -644,6 +648,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let control_port = ensure_control_port(&cfg).await?;
                 let status = status_from(control_port).await?;
                 let service_port = ensure_debug_service(service)?;
+                eprintln!("Shared {service} service channel (USB/IP export is not used).");
                 println!(
                     "{}",
                     service_connection_string(&status, service, service_port)
@@ -683,6 +688,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     }
                     if let Some(service_id) = routed_service {
                         let service_port = ensure_debug_service(service_id)?;
+                        eprintln!(
+                            "Shared {busid} via {service_id} service channel (USB/IP export is not used)."
+                        );
                         strings
                             .push(service_connection_string(&status, service_id, service_port));
                         continue;
