@@ -3,6 +3,13 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.14.0
+
+- Every `share` token now embeds a random 128-bit share ID, so each share
+  produces a different connection string even for the same device and code.
+- `connect` prints the share ID; the token format is version 2 and the legacy
+  version 1 token is still accepted.
+
 ## v1.13.0
 
 - `use` and `connect` automatically pick a free control API port in 8322-8331

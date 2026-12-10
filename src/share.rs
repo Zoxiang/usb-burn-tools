@@ -1,4 +1,5 @@
 use anyhow::{bail, Result};
+use rand::RngCore;
 use url::Url;
 
 const PREFIX: &str = "ZUSB1";
@@ -12,6 +13,7 @@ pub struct ConnectString {
     pub code: String,
     pub busid: String,
     pub service: Option<String>,
+    pub share_id: Option<String>,
 }
 
 fn push_string(payload: &mut Vec<u8>, value: &str) {
@@ -95,7 +97,17 @@ fn base62_decode(text: &str) -> Result<Vec<u8>> {
 /// Encode the connection data as a case-sensitive alphanumeric token:
 /// `ZUSB1` + base62(binary payload).
 pub fn encode(info: &ConnectString) -> String {
-    let mut payload = vec![1u8];
+    let share_id = info.share_id.clone().unwrap_or_else(|| {
+        let mut bytes = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        hex::encode(bytes)
+    });
+    let share_id = hex::decode(&share_id).unwrap_or_else(|_| {
+        let mut bytes = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        bytes.to_vec()
+    });
+    let mut payload = vec![2u8];
     let mut flags = 0u8;
     if info.signal.is_some() {
         flags |= 1;
@@ -112,6 +124,7 @@ pub fn encode(info: &ConnectString) -> String {
     payload.push(flags);
     payload.extend_from_slice(&info.port.to_be_bytes());
     payload.extend_from_slice(info.code.as_bytes());
+    payload.extend_from_slice(&share_id);
     if let Some(signal) = &info.signal {
         push_string(&mut payload, signal);
     }
@@ -144,7 +157,8 @@ fn decode_payload(payload: &[u8]) -> Result<ConnectString> {
     if payload.len() < 12 {
         bail!("Connection string is too short");
     }
-    if payload[0] != 1 {
+    let version = payload[0];
+    if version != 1 && version != 2 {
         bail!("Unsupported connection string version");
     }
     let flags = payload[1];
@@ -157,6 +171,16 @@ fn decode_payload(payload: &[u8]) -> Result<ConnectString> {
         bail!("Connection string has an invalid pairing code");
     }
     let mut index = 12;
+    let share_id = if version == 2 {
+        if payload.len() < index + 16 {
+            bail!("Connection string is truncated");
+        }
+        let id = hex::encode(&payload[index..index + 16]);
+        index += 16;
+        Some(id)
+    } else {
+        None
+    };
     let signal = if flags & 1 != 0 {
         Some(read_string(payload, &mut index)?)
     } else {
@@ -193,6 +217,7 @@ fn decode_payload(payload: &[u8]) -> Result<ConnectString> {
         code,
         busid,
         service,
+        share_id,
     })
 }
 
@@ -233,6 +258,7 @@ fn decode_url(value: &str) -> Result<ConnectString> {
         code,
         busid,
         service,
+        share_id: None,
     })
 }
 
@@ -249,6 +275,7 @@ mod tests {
             code: "ABCD1234".to_string(),
             busid: "1-1".to_string(),
             service: None,
+            share_id: None,
         };
         let encoded = encode(&info);
         assert!(encoded.starts_with(PREFIX));
@@ -270,6 +297,7 @@ mod tests {
             code: "ABCD1234".to_string(),
             busid: "1-2".to_string(),
             service: None,
+            share_id: None,
         };
         let decoded = decode(&encode(&info)).unwrap();
         assert!(decoded.signal.is_none());
@@ -285,6 +313,7 @@ mod tests {
             code: "ABCD1234".to_string(),
             busid: String::new(),
             service: Some("hdc".to_string()),
+            share_id: None,
         };
         let decoded = decode(&encode(&info)).unwrap();
         assert_eq!(decoded.service.as_deref(), Some("hdc"));
@@ -301,6 +330,7 @@ mod tests {
             code: "SHORT".to_string(),
             busid: "1-1".to_string(),
             service: None,
+            share_id: None,
         };
         assert!(decode(&encode(&info)).is_err());
     }
@@ -312,6 +342,24 @@ mod tests {
         assert_eq!(decoded.service.as_deref(), Some("hdc"));
         assert_eq!(decoded.port, 8710);
         assert_eq!(decoded.access.as_deref(), Some("192.168.0.10:9443"));
+    }
+
+    #[test]
+    fn every_share_is_unique() {
+        let info = ConnectString {
+            signal: None,
+            access: Some("192.168.0.10:9443".to_string()),
+            port: 9443,
+            code: "ABCD1234".to_string(),
+            busid: "1-1".to_string(),
+            service: None,
+            share_id: None,
+        };
+        let first = encode(&info);
+        let second = encode(&info);
+        assert_ne!(first, second);
+        assert!(decode(&first).unwrap().share_id.is_some());
+        assert!(decode(&second).unwrap().share_id.is_some());
     }
 
     #[test]

@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.13.0)
+## Downloads (v1.14.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.13.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.14.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -231,8 +231,10 @@ ZUSB15ERehu241btwgNBUv8FlXpVQrNOpwQmKIzvFHgenUMRXSvkpVQgnT
 
 The token starts with `ZUSB1` and contains only letters and digits. The use
 side decodes it to recover the signaling URL (or direct access address), the
-shared WSS port, the pairing code and the device busid. Because there is no `&`
-or `://`, it is safe to paste directly into PowerShell or cmd without quoting.
+shared WSS port, the pairing code and the device busid. Every share also embeds
+a random 128-bit share ID, so two `share` calls never produce the same string.
+Because there is no `&` or `://`, it is safe to paste directly into PowerShell
+or cmd without quoting.
 
 If the selected device is held by `hdc`/`adb`, or is a known HDC device
 (Rockchip `2207:5000`), `share` automatically routes it to the HDC/ADB protocol
@@ -257,10 +259,10 @@ zusb-bridge connect ZUSB15ERehu241btwgNBUv8FlXpVQrNOpwQmKIzvFHgenUMRXSvkpVQgnT
 zusb-bridge conn ZUSB1...
 ```
 
-`connect` decodes the token, pairs through signaling (with direct fallback), and
-then either attaches the USB device or starts the HDC/ADB protocol tunnel. It
-prints the local port and environment variable and keeps running to hold the
-tunnel. If the default control port 8322 is busy, it automatically picks a free
+`connect` decodes the token (including the share ID), pairs through signaling
+(with direct fallback), and then either attaches the USB device or starts the
+HDC/ADB protocol tunnel. It prints the share ID, the local port and environment
+variable and keeps running to hold the tunnel. If the default control port 8322 is busy, it automatically picks a free
 port in 8322-8331 and prints the actual URL. No shell quoting is needed because
 the token contains only letters and digits. The legacy
 `zusb-bridge://connect?...` URL is still accepted for compatibility.

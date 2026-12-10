@@ -307,6 +307,7 @@ fn connection_string(status: &state::Status, busid: &str) -> String {
         code: status.pairing_code.clone(),
         busid: busid.to_string(),
         service: None,
+        share_id: None,
     })
 }
 
@@ -319,6 +320,7 @@ fn service_connection_string(status: &state::Status, service_id: &str, port: u16
         code: status.pairing_code.clone(),
         busid: String::new(),
         service: Some(service_id.to_string()),
+        share_id: None,
     })
 }
 
@@ -837,6 +839,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 anyhow::bail!("Connection string has neither a signaling URL nor an access address");
             };
+            if let Some(share_id) = &info.share_id {
+                println!("Share ID: {share_id}");
+            }
             println!(
                 "Paired; shared devices: {}",
                 paired
