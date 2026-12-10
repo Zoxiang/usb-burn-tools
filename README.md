@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.8.0)
+## Downloads (v1.8.1)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.8.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.8.1
 
 | Platform | File | Notes |
 |---|---|---|
@@ -173,6 +173,33 @@ zusb-bridge.exe gui --web
 
 The access side still needs administrator rights for `usbipd bind`. Run the
 executable as administrator, or use `sudo`/elevation for the CLI.
+
+## Install into the root PATH
+
+To avoid typing the full path every time, install the executable into
+`/usr/local/bin` (the default sudo `secure_path` includes it):
+
+```bash
+zusb-bridge install
+```
+
+If the current shell is not root, the command invokes `sudo` automatically. By
+default it creates a symlink to the current executable; use `--copy` to copy the
+binary instead:
+
+```bash
+sudo zusb-bridge install --copy
+```
+
+After that:
+
+```bash
+sudo zusb-bridge access --listen-port 9443 --share 1-1
+sudo zusb-bridge diagnose
+```
+
+The symlink keeps pointing at the updated user binary after `zusb-bridge update`.
+Use `--prefix <dir>` to install somewhere else.
 
 ## Simplified sharing flow
 

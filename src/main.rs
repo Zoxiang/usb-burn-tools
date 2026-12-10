@@ -116,6 +116,15 @@ enum Commands {
         json: bool,
     },
     Stop,
+    /// Install this executable into a system PATH directory
+    Install {
+        /// Copy the binary instead of creating a symlink
+        #[arg(long)]
+        copy: bool,
+        /// Install directory
+        #[arg(long, default_value = "/usr/local/bin")]
+        prefix: String,
+    },
     /// Check for a new GitHub release and optionally install it
     Update {
         /// Only check; do not download or install
@@ -645,6 +654,66 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 _ => anyhow::bail!("role must be access or use"),
             }
+            Ok(())
+        }
+        Commands::Install { copy, prefix } => {
+            #[cfg(unix)]
+            {
+                if !devices::is_admin() {
+                    let executable = std::env::current_exe()?;
+                    eprintln!("Root privileges are required; invoking sudo...");
+                    let mut command = std::process::Command::new("sudo");
+                    command
+                        .arg(&executable)
+                        .arg("install")
+                        .arg("--prefix")
+                        .arg(&prefix);
+                    if copy {
+                        command.arg("--copy");
+                    }
+                    let status = command.status()?;
+                    if !status.success() {
+                        anyhow::bail!("install failed");
+                    }
+                    return Ok(());
+                }
+
+                use std::os::unix::fs::PermissionsExt;
+                let current = std::env::current_exe()?;
+                let directory = std::path::Path::new(&prefix);
+                std::fs::create_dir_all(directory)?;
+                let target = directory.join("zusb-bridge");
+                if target.exists() {
+                    if let (Ok(current_path), Ok(target_path)) =
+                        (current.canonicalize(), target.canonicalize())
+                    {
+                        if current_path == target_path {
+                            println!("Already installed: {}", target.display());
+                            println!("Run: sudo zusb-bridge ...");
+                            return Ok(());
+                        }
+                    }
+                    std::fs::remove_file(&target)?;
+                }
+                if copy {
+                    std::fs::copy(&current, &target)?;
+                    std::fs::set_permissions(
+                        &target,
+                        std::fs::Permissions::from_mode(0o755),
+                    )?;
+                } else {
+                    std::os::unix::fs::symlink(&current, &target)?;
+                }
+                println!("Installed {}", target.display());
+                println!("Run: sudo zusb-bridge ...");
+            }
+
+            #[cfg(not(unix))]
+            {
+                let _ = (copy, prefix);
+                anyhow::bail!("system install is only implemented on Unix");
+            }
+            #[cfg(unix)]
             Ok(())
         }
         Commands::Update { check, yes } => {

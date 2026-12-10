@@ -3,6 +3,12 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.8.1
+
+- Add `zusb-bridge install` to place a symlink (or copy) in `/usr/local/bin`,
+  so `sudo zusb-bridge` works without typing the full path.
+- Automatically re-exec with `sudo` when not running as root.
+
 ## v1.8.0
 
 - Add a simplified sharing flow: `list` shows indices, `share <index>` prints a
