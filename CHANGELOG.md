@@ -3,6 +3,14 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.8.0
+
+- Add a simplified sharing flow: `list` shows indices, `share <index>` prints a
+  connection string, and `connect`/`conn` consumes it.
+- The connection string carries the signaling URL, shared port, pairing code and
+  device busid; `connect` falls back to the direct address if signaling fails.
+- `share` starts an in-process access side when no control API is running.
+
 ## v1.7.0
 
 - Add HDC/ADB protocol sharing: the access side detects the HDC and ADB

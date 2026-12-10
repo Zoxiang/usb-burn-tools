@@ -10,6 +10,7 @@ mod route;
 mod secure;
 mod signaling;
 mod server;
+mod share;
 mod state;
 mod tunnel;
 mod update;
@@ -80,9 +81,16 @@ enum Commands {
         json: bool,
     },
     Share {
-        busids: Vec<String>,
+        /// Device index from `list` or a busid
+        selectors: Vec<String>,
         #[arg(long)]
         force: bool,
+    },
+    /// Connect using a share string (alias: conn)
+    #[command(alias = "conn")]
+    Connect {
+        /// String printed by `zusb-bridge share`
+        value: String,
     },
     Unshare {
         busids: Vec<String>,
@@ -149,18 +157,70 @@ fn print_devices(devices: &[devices::Device]) {
         println!("No devices found");
         return;
     }
-    println!("{:<10} {:<11} {:<16} {:<6} {}", "BUSID", "VID:PID", "CLASS", "SHARED", "DEVICE");
-    for d in devices {
+    println!(
+        "{:<4} {:<10} {:<11} {:<16} {:<6} {}",
+        "#", "BUSID", "VID:PID", "CLASS", "SHARED", "DEVICE"
+    );
+    for (index, device) in devices.iter().enumerate() {
         println!(
-            "{:<10} {:<11} {:<16} {:<6} {} {}",
-            d.busid,
-            format!("{}:{}", d.vid, d.pid),
-            d.class_name,
-            if d.exported { "yes" } else { "no" },
-            d.vendor,
-            d.product
+            "{:<4} {:<10} {:<11} {:<16} {:<6} {} {}",
+            index + 1,
+            device.busid,
+            format!("{}:{}", device.vid, device.pid),
+            device.class_name,
+            if device.exported { "yes" } else { "no" },
+            device.vendor,
+            device.product
         );
     }
+}
+
+fn resolve_selector(devices: &[devices::Device], selector: &str) -> anyhow::Result<String> {
+    if let Ok(index) = selector.parse::<usize>() {
+        if index > 0 {
+            return devices
+                .get(index - 1)
+                .map(|device| device.busid.clone())
+                .ok_or_else(|| anyhow::anyhow!("Device index {index} not found"));
+        }
+    }
+    Ok(selector.to_string())
+}
+
+fn connection_string(status: &state::Status, busid: &str) -> String {
+    let signal = if status.signal_url.trim().is_empty() {
+        None
+    } else {
+        Some(status.signal_url.clone())
+    };
+    let access = if !status.access_address.trim().is_empty() {
+        Some(status.access_address.clone())
+    } else {
+        status
+            .addresses
+            .iter()
+            .find(|ip| !ip.starts_with("169.254."))
+            .map(|ip| format!("{ip}:{}", status.listen_port))
+    };
+    share::encode(&share::ConnectString {
+        signal,
+        access,
+        port: status.listen_port,
+        code: status.pairing_code.clone(),
+        busid: busid.to_string(),
+    })
+}
+
+async fn devices_for_share(cfg: &config::Config) -> anyhow::Result<Vec<devices::Device>> {
+    if let Ok(value) = control::request(cfg.control_port, "GET", "/api/devices", None).await {
+        if let Some(value) = value.get("devices").cloned() {
+            if let Ok(devices) = serde_json::from_value::<Vec<devices::Device>>(value) {
+                return Ok(devices);
+            }
+        }
+    }
+    let mut state = AppState::new(cfg.clone());
+    state.list_access_devices().await
 }
 
 fn print_status(status: &state::Status) {
@@ -399,21 +459,112 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Commands::Share { busids, force } => {
-            let cfg = config::load();
-            let mut result = Vec::new();
-            for busid in busids {
-                let value = control::request(
-                    cfg.control_port,
-                    "POST",
-                    "/api/access/share",
-                    Some(serde_json::json!({ "busid": busid, "shared": true, "force": force })),
-                )
-                .await?;
-                result.push(value);
+        Commands::Share { selectors, force } => {
+            if selectors.is_empty() {
+                anyhow::bail!("share requires a device index from `list` or a busid");
             }
-            println!("{}", serde_json::to_string_pretty(&Value::Array(result))?);
-            Ok(())
+            let cfg = config::load();
+
+            // Use the running access instance when available.
+            if let Ok(status_value) =
+                control::request(cfg.control_port, "GET", "/api/status", None).await
+            {
+                let devices = devices_for_share(&cfg).await?;
+                let status: state::Status =
+                    serde_json::from_value(status_value["status"].clone())?;
+                let mut strings = Vec::new();
+                for selector in selectors {
+                    let busid = resolve_selector(&devices, &selector)?;
+                    control::request(
+                        cfg.control_port,
+                        "POST",
+                        "/api/access/share",
+                        Some(serde_json::json!({
+                            "busid": busid,
+                            "shared": true,
+                            "force": force,
+                        })),
+                    )
+                    .await?;
+                    strings.push(connection_string(&status, &busid));
+                }
+                for string in strings {
+                    println!("{string}");
+                }
+                return Ok(());
+            }
+
+            // No running instance: start one in-process, share, then keep
+            // serving the control API so the use side can connect.
+            let mut state = AppState::new(cfg.clone());
+            state.start_access().await?;
+            let devices = state.list_access_devices().await?;
+            let mut strings = Vec::new();
+            for selector in selectors {
+                let busid = resolve_selector(&devices, &selector)?;
+                state.set_shared(&busid, true, force).await?;
+                let status = state.status();
+                strings.push(connection_string(&status, &busid));
+            }
+            for string in strings {
+                println!("{string}");
+            }
+            let shared = Arc::new(Mutex::new(state));
+            http::serve(shared, cfg.control_port, false).await
+        }
+        Commands::Connect { value } => {
+            let info = share::decode(&value)?;
+            let mut cfg = config::load();
+            cfg.role = "use".into();
+            if let Some(signal) = &info.signal {
+                cfg.signal_url = signal.clone();
+            }
+            config::save(&cfg)?;
+            let mut state = AppState::new(cfg.clone());
+            let paired = if let Some(signal) = &info.signal {
+                match state.pair_signal(signal, &info.code).await {
+                    Ok(paired) => paired,
+                    Err(error) => {
+                        if let Some(access) = &info.access {
+                            let access = if access.contains(':') {
+                                access.clone()
+                            } else {
+                                format!("{access}:{}", info.port)
+                            };
+                            state.log(
+                                "warn",
+                                format!("Signaling pairing failed: {error}; trying {access}"),
+                            );
+                            state.pair(&access, &info.code).await?
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
+            } else if let Some(access) = &info.access {
+                let access = if access.contains(':') {
+                    access.clone()
+                } else {
+                    format!("{access}:{}", info.port)
+                };
+                state.pair(&access, &info.code).await?
+            } else {
+                anyhow::bail!("Connection string has neither a signaling URL nor an access address");
+            };
+            state.attach(&info.busid).await?;
+            println!(
+                "Connected {}; shared devices: {}",
+                info.busid,
+                paired
+                    .devices
+                    .iter()
+                    .map(|device| device.busid.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            println!("Control API: http://127.0.0.1:{}", cfg.control_port);
+            let shared = Arc::new(Mutex::new(state));
+            http::serve(shared, cfg.control_port, false).await
         }
         Commands::Unshare { busids } => {
             let cfg = config::load();

@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.7.0)
+## Downloads (v1.8.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.7.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.8.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -173,6 +173,55 @@ zusb-bridge.exe gui --web
 
 The access side still needs administrator rights for `usbipd bind`. Run the
 executable as administrator, or use `sudo`/elevation for the CLI.
+
+## Simplified sharing flow
+
+On the access side, list devices by index:
+
+```bash
+zusb-bridge list
+```
+
+```text
+#    BUSID      VID:PID     CLASS            SHARED DEVICE
+1    1-1        2207:5000   composite        no     Spacemit "HDC Device"
+2    1-10       0e8d:7961   composite        no     MediaTek Inc. Wireless_Device
+```
+
+Share by index (or busid):
+
+```bash
+zusb-bridge share 1
+```
+
+The command shares the device and prints a connection string:
+
+```text
+zusb-bridge://connect?signal=https%3A%2F%2Fzusb-bridge-signal.example.workers.dev&access=192.168.0.10%3A9443&port=9443&code=ABCD1234&busid=1-1
+```
+
+The string contains the signaling URL, the shared WSS port, the pairing code and
+the device busid. If no signaling URL is configured, it contains the direct
+access address instead.
+
+On the use side:
+
+```bash
+zusb-bridge connect 'zusb-bridge://connect?signal=...&port=9443&code=ABCD1234&busid=1-1'
+# alias:
+zusb-bridge conn 'zusb-bridge://...'
+```
+
+`connect` pairs through signaling (with direct fallback), attaches the device and
+keeps running to hold the tunnel. Quote the string in the shell because it
+contains `&`.
+
+`share` uses the running access instance if one exists. If none is running, it
+starts the access side in-process, prints the string and keeps serving the
+control API (this path requires root/administrator for USB export).
+
+> HDC/ADB devices that reset when USB/IP takes over should use the protocol
+> sharing in v1.7.0 instead: `zusb-bridge use --service hdc|adb`.
 
 ## HDC/ADB protocol sharing
 
