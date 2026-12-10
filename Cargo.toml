@@ -1,6 +1,6 @@
 [package]
 name = "zusb-bridge"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "Client-only USB over IP for remote flashing (direct P2P)"
 license = "MIT"
@@ -30,3 +30,6 @@ if-addrs = "0.13"
 url = "2"
 semver = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }

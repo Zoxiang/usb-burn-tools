@@ -450,22 +450,57 @@ fn export_linux(busid: &str, force: bool) -> Result<Vec<Device>> {
         bail!("{} devices are not exported by default (affects server keyboard/storage); use force", dev.class_name);
     }
     ensure_usbipd()?;
-    let (mut code, mut output) = run_usbip(&["bind", "-b", busid]);
-    if code != 0 {
-        let busid_arg = format!("--busid={}", busid);
-        let (c2, o2) = run_usbip(&["bind", &busid_arg]);
-        code = c2;
-        output = o2;
+    let target = (dev.vid.clone(), dev.pid.clone(), dev.serial.clone());
+    let mut busid = busid.to_string();
+    let mut last_output = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            // A bind can reset the device and change its busid. Re-find it by
+            // VID:PID/serial before binding again.
+            let devices = list_devices();
+            let current = devices
+                .iter()
+                .find(|device| device.busid == busid && !device.exported)
+                .or_else(|| {
+                    devices.iter().find(|device| {
+                        !device.exported
+                            && device.vid == target.0
+                            && device.pid == target.1
+                            && device.serial == target.2
+                    })
+                });
+            let Some(current) = current else {
+                break;
+            };
+            busid = current.busid.clone();
+        }
+        let (mut code, mut output) = run_usbip(&["bind", "-b", &busid]);
+        if code != 0 {
+            let busid_arg = format!("--busid={}", busid);
+            let (c2, o2) = run_usbip(&["bind", &busid_arg]);
+            code = c2;
+            output = o2;
+        }
+        last_output = output;
+        if code != 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1500));
+        let after = list_devices();
+        if after.iter().any(|device| {
+            device.exported
+                && (device.busid == busid
+                    || (device.vid == target.0
+                        && device.pid == target.1
+                        && device.serial == target.2))
+        }) {
+            return Ok(after);
+        }
     }
-    if code != 0 {
-        bail!("usbip bind failed: {}", output);
-    }
-    thread::sleep(Duration::from_millis(1500));
-    let after = list_devices();
-    if !after.iter().any(|d| d.busid == busid && d.exported) {
-        bail!("Device re-enumerated after export (usually a local holder such as hdc/adb). Stop the holder and retry.");
-    }
-    Ok(after)
+    bail!(
+        "Device did not stay exported after usbip bind. It may be reset by a local holder (adb/hdc) or not support USB/IP export. Stop adb/hdc (adb kill-server, hdc kill) and retry. Last usbip output: {}",
+        last_output
+    )
 }
 
 #[cfg(target_os = "windows")]

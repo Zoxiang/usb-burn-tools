@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.4.0)
+## Downloads (v1.5.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.4.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.5.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -95,7 +95,10 @@ the **force** option in the UI.
 
 ### GUI
 
-Run without arguments (or `gui`): the client serves a local web UI and opens the browser.
+- **Windows**: run without arguments (or `gui`) to open the **native Rust window**
+  (egui/eframe). No browser or WebView is used. Use `gui --web` if you want the
+  old browser UI.
+- **Linux**: `gui` serves the local web UI and opens the browser.
 
 ### Internet use
 
@@ -152,6 +155,24 @@ candidates in parallel and prefers, in order:
 So if both devices are on the same LAN, the USB/IP traffic stays on the LAN even
 when a public endpoint is configured. If the LAN handshake fails, the client
 automatically tries the next candidate.
+
+## Windows native GUI
+
+The Windows build includes a native Rust GUI. Double-click
+`zusb-bridge-windows-x86_64.exe` (or run `zusb-bridge.exe gui`) and the window
+opens directly; there is no browser redirect. It supports the same access-side
+device sharing, use-side pairing, logs, settings and update checks as the web UI.
+
+```powershell
+# Native window (default)
+zusb-bridge.exe gui
+
+# Optional: old browser UI
+zusb-bridge.exe gui --web
+```
+
+The access side still needs administrator rights for `usbipd bind`. Run the
+executable as administrator, or use `sudo`/elevation for the CLI.
 
 ## CLI
 

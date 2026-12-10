@@ -3,6 +3,13 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.5.0
+
+- Add a native Rust GUI on Windows (egui/eframe) instead of opening a browser.
+- Keep the browser UI available with `gui --web`.
+- Retry `usbip bind` when a device re-enumerates during export.
+- Improve export failure diagnostics with adb/hdc hints.
+
 ## v1.4.0
 
 - Publish all access-side LAN addresses alongside the configured public endpoint.

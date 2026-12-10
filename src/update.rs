@@ -29,7 +29,7 @@ struct GithubAsset {
     size: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheck {
     pub current: String,

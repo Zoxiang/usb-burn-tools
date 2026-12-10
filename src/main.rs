@@ -3,6 +3,8 @@ mod config;
 mod control;
 mod devices;
 mod http;
+#[cfg(target_os = "windows")]
+mod gui;
 mod route;
 mod secure;
 mod signaling;
@@ -111,12 +113,15 @@ enum Commands {
         #[arg(long, default_value_t = 15)]
         wait: u64,
     },
-    /// Launch the local web UI (default when no command is given)
+    /// Launch the native UI (web UI with --web; default when no command is given)
     Gui {
         #[arg(long, default_value_t = 8322)]
         port: u16,
         #[arg(long)]
         no_browser: bool,
+        /// Serve the browser UI instead of the native window
+        #[arg(long)]
+        web: bool,
     },
 }
 
@@ -212,6 +217,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let command = cli.command.unwrap_or(Commands::Gui {
         port: 0,
         no_browser: false,
+        web: false,
     });
 
     match command {
@@ -302,9 +308,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let shared = Arc::new(Mutex::new(state));
             http::serve(shared, cfg.control_port, false).await
         }
-        Commands::Gui { port, no_browser } => {
+        Commands::Gui {
+            port,
+            no_browser,
+            web,
+        } => {
             let cfg = config::load();
             let port = if port == 0 { cfg.control_port } else { port };
+            #[cfg(target_os = "windows")]
+            if !web {
+                return gui::run(cfg, port);
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = web;
             let shared = Arc::new(Mutex::new(AppState::new(cfg)));
             http::serve(shared, port, !no_browser).await
         }

@@ -97,7 +97,10 @@ Binding the certificate fingerprint to the pairing code prevents a LAN MITM: an 
 
 ## 7. CLI/GUI
 
-One binary serves both the CLI and a local web UI (browser). GUI and CLI share one running instance via the local control API on `127.0.0.1:8322`.
+One binary serves the CLI, a local web UI, and (on Windows) a native Rust GUI
+built with egui/eframe. All front-ends share one running instance via the local
+control API on `127.0.0.1:8322`; the native window is a client of that API and
+does not use a browser or WebView. `gui --web` keeps the browser UI.
 
 ## 8. Limitations
 
