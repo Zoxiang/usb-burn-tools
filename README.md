@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.10.0)
+## Downloads (v1.10.1)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.10.0
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.10.1
 
 | Platform | File | Notes |
 |---|---|---|
@@ -231,16 +231,17 @@ The string contains the signaling URL, the shared WSS port, the pairing code and
 the device busid. If no signaling URL is configured, it contains the direct
 access address instead.
 
-If the selected device is held by `hdc` or `adb`, `share` automatically routes
-it to the HDC/ADB protocol channel instead of USB/IP. No need to kill hdc/adb
-and no USB driver reset:
+If the selected device is held by `hdc`/`adb`, or is a known HDC device
+(Rockchip `2207:5000`), `share` automatically routes it to the HDC/ADB protocol
+channel instead of USB/IP. It starts the HDC/ADB server if it is not running;
+no need to kill hdc/adb and no USB driver reset:
 
 ```text
 zusb-bridge://connect?access=192.168.0.10%3A9443&service=hdc&port=8710&code=ABCD1234
 ```
 
-Use `--service` to select a protocol service explicitly, or `--usbip` to force
-USB/IP sharing:
+Use `--service` to select a protocol service explicitly (the server is started
+if needed), or `--usbip` to force USB/IP sharing:
 
 ```bash
 zusb-bridge share --service hdc

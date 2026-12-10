@@ -775,13 +775,16 @@ fn processes_matching(names: &[&str]) -> Vec<(u32, String)> {
         if !pid.chars().all(|character| character.is_ascii_digit()) {
             continue;
         }
-        let Ok(command) = fs::read_to_string(format!("/proc/{pid}/cmdline")) else {
+        let Ok(raw) = fs::read_to_string(format!("/proc/{pid}/cmdline")) else {
             continue;
         };
-        let command = command.replace('\0', " ");
-        let lower = command.to_ascii_lowercase();
-        if names.iter().any(|name| lower.contains(name)) {
-            result.push((pid.parse().unwrap_or(0), command));
+        let first = raw.split('\0').next().unwrap_or("");
+        let program = Path::new(first)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if names.iter().any(|name| program.eq_ignore_ascii_case(name)) {
+            result.push((pid.parse().unwrap_or(0), raw.replace('\0', " ")));
         }
     }
     result

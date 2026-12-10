@@ -20,8 +20,11 @@ use serde_json::Value;
 use state::AppState;
 use std::{
     io::{self, Write},
+    net::TcpStream,
     process::{exit, Command},
     sync::Arc,
+    thread,
+    time::Duration,
 };
 use tokio::sync::Mutex;
 
@@ -190,6 +193,48 @@ fn print_devices(devices: &[devices::Device]) {
             device.product
         );
     }
+}
+
+fn port_open(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &format!("127.0.0.1:{port}").parse().unwrap(),
+        Duration::from_millis(200),
+    )
+    .is_ok()
+}
+
+fn is_hdc_device(device: &devices::Device) -> bool {
+    device.vid.eq_ignore_ascii_case("2207") && device.pid.eq_ignore_ascii_case("5000")
+}
+
+fn ensure_debug_service(service_id: &str) -> anyhow::Result<u16> {
+    let port = if service_id == "hdc" { 8710 } else { 5037 };
+    if port_open(port) {
+        return Ok(port);
+    }
+    let mut command = if service_id == "hdc" {
+        let mut command = Command::new("hdc");
+        command.args(["start", "-r"]);
+        command
+    } else {
+        let mut command = Command::new("adb");
+        command.arg("start-server");
+        command
+    };
+    let output = command
+        .output()
+        .map_err(|error| anyhow::anyhow!("failed to start {service_id} server: {error}"))?;
+    for _ in 0..50 {
+        if port_open(port) {
+            return Ok(port);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    anyhow::bail!(
+        "{service_id} server did not start on 127.0.0.1:{port}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn resolve_selector(devices: &[devices::Device], selector: &str) -> anyhow::Result<String> {
@@ -525,39 +570,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 {
                     let status: state::Status =
                         serde_json::from_value(status_value["status"].clone())?;
-                    let service = status
-                        .services
-                        .iter()
-                        .find(|entry| entry.id == *service)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "Service {service} is not available; start it on the access side first"
-                            )
-                        })?;
-                    println!(
-                        "{}",
-                        service_connection_string(&status, &service.id, service.port)
-                    );
+                    let port = ensure_debug_service(service)?;
+                    println!("{}", service_connection_string(&status, service, port));
                     return Ok(());
                 }
 
                 let mut state = AppState::new(cfg.clone());
                 state.start_access().await?;
                 let status = state.status();
-                let service_entry = status
-                    .services
-                    .iter()
-                    .find(|entry| entry.id == *service)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "Service {service} is not available; start it on the access side first"
-                        )
-                    })?
-                    .clone();
-                println!(
-                    "{}",
-                    service_connection_string(&status, &service_entry.id, service_entry.port)
-                );
+                let port = ensure_debug_service(service)?;
+                println!("{}", service_connection_string(&status, service, port));
                 let shared = Arc::new(Mutex::new(state));
                 return http::serve(shared, cfg.control_port, false).await;
             }
@@ -577,23 +599,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let mut strings = Vec::new();
                 for selector in selectors {
                     let busid = resolve_selector(&devices, &selector)?;
-                    let mut routed_service = false;
+                    let device = devices.iter().find(|device| device.busid == busid).cloned();
+                    let mut routed_service = None;
                     if !usbip {
                         let holders = holders_for(&busid);
                         for (_pid, command) in &holders {
                             let command = command.to_ascii_lowercase();
                             if command.contains("hdc") || command.contains("adb") {
-                                let service_id = if command.contains("hdc") { "hdc" } else { "adb" };
-                                let service = status.services.iter().find(|entry| entry.id == service_id)
-                                    .ok_or_else(|| anyhow::anyhow!(
-                                        "Device {busid} is held by {service_id}, but the {service_id} server is not listening on the access side; start it first"
-                                    ))?;
-                                strings.push(service_connection_string(&status, &service.id, service.port));
-                                routed_service = true;
+                                routed_service = Some(if command.contains("hdc") { "hdc" } else { "adb" });
                                 break;
                             }
                         }
-                        if routed_service {
+                        if routed_service.is_none() && device.as_ref().is_some_and(is_hdc_device) {
+                            routed_service = Some("hdc");
+                        }
+                        if let Some(service_id) = routed_service {
+                            let port = ensure_debug_service(service_id)?;
+                            strings.push(service_connection_string(&status, service_id, port));
                             continue;
                         }
                         if !holders.is_empty() {
@@ -630,23 +652,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             for selector in selectors {
                 let busid = resolve_selector(&devices, &selector)?;
                 let status = state.status();
-                let mut routed_service = false;
+                let device = devices.iter().find(|device| device.busid == busid).cloned();
+                let mut routed_service = None;
                 if !usbip {
                     let holders = holders_for(&busid);
                     for (_pid, command) in &holders {
                         let command = command.to_ascii_lowercase();
                         if command.contains("hdc") || command.contains("adb") {
-                            let service_id = if command.contains("hdc") { "hdc" } else { "adb" };
-                            let service = status.services.iter().find(|entry| entry.id == service_id)
-                                .ok_or_else(|| anyhow::anyhow!(
-                                    "Device {busid} is held by {service_id}, but the {service_id} server is not listening on the access side; start it first"
-                                ))?;
-                            strings.push(service_connection_string(&status, &service.id, service.port));
-                            routed_service = true;
+                            routed_service = Some(if command.contains("hdc") { "hdc" } else { "adb" });
                             break;
                         }
                     }
-                    if routed_service {
+                    if routed_service.is_none() && device.as_ref().is_some_and(is_hdc_device) {
+                        routed_service = Some("hdc");
+                    }
+                    if let Some(service_id) = routed_service {
+                        let port = ensure_debug_service(service_id)?;
+                        strings.push(service_connection_string(&status, service_id, port));
                         continue;
                     }
                     if !holders.is_empty() {

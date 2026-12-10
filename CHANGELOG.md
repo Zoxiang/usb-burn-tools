@@ -3,6 +3,15 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.10.1
+
+- `share` now recognizes HDC devices by VID:PID (Rockchip 2207:5000) even when
+  hdc is not holding the device, and starts the HDC/ADB server automatically
+  when it is not running.
+- `share --service hdc|adb` also starts the server if needed.
+- Avoid false hdc/adb process matches in diagnostics by checking the executable
+  name instead of the full command line.
+
 ## v1.10.0
 
 - Add `zusb-bridge stop-all` to stop every local control API instance on
