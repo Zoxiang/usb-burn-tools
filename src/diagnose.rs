@@ -151,6 +151,21 @@ fn program_checks(report: &mut Report, cfg: &Config) {
         executable,
     );
 
+    let role = if cfg.role.is_empty() {
+        "(none)"
+    } else {
+        cfg.role.as_str()
+    };
+    report.push(
+        "program",
+        "role",
+        "Role",
+        if cfg.role.is_empty() { "warn" } else { "ok" },
+        format!(
+            "role={role}; the access side needs usbipd/usbipd-win, the use side needs usbip.exe/usbip"
+        ),
+    );
+
     let admin = devices::is_admin();
     report.push(
         "program",
@@ -211,13 +226,23 @@ fn dependency_checks(report: &mut Report, cfg: &Config) {
         cfg.usbip_exe.as_str()
     };
     let (ok, text) = command_output(usbip, &["version"]);
-    report.push(
-        "dependencies",
-        "usbip",
-        "usbip client",
-        if ok { "ok" } else { "fail" },
-        if text.is_empty() { "not found".to_string() } else { text },
-    );
+    if ok {
+        report.push("dependencies", "usbip", "usbip client", "ok", text);
+    } else {
+        let suggestion = if cfg!(windows) {
+            "install the usbip-win client (usbip.exe) from https://github.com/cezanne/usbip-win/releases, add it to PATH, or set usbipExe in Settings"
+        } else {
+            "install the usbip client (Ubuntu: sudo apt install linux-tools-generic)"
+        };
+        report.push_suggestion(
+            "dependencies",
+            "usbip",
+            "usbip client",
+            "fail",
+            if text.is_empty() { "not found".to_string() } else { text },
+            suggestion,
+        );
+    }
 
     let (_, help) = command_output("usbipd", &["--help"]);
     let usbipd_installed = help.to_ascii_lowercase().contains("usage");
@@ -234,15 +259,24 @@ fn dependency_checks(report: &mut Report, cfg: &Config) {
     );
 
     let running = devices::usbipd_running();
+    let service_status = if cfg.role == "access" {
+        if running { "ok" } else { "warn" }
+    } else if running {
+        "info"
+    } else {
+        "info"
+    };
     report.push(
         "dependencies",
         "usbipd-service",
         "usbipd service",
-        if running { "ok" } else { "warn" },
+        service_status,
         if running {
             "listening on 127.0.0.1:3240".to_string()
+        } else if cfg.role == "access" {
+            "not listening on 127.0.0.1:3240; start the usbipd service (or run the access side as administrator/root)".to_string()
         } else {
-            "not listening on 127.0.0.1:3240; start it as root or run the access side".to_string()
+            "not listening on 127.0.0.1:3240; not required for the use side".to_string()
         },
     );
 
@@ -294,27 +328,48 @@ fn dependency_checks(report: &mut Report, cfg: &Config) {
         );
     }
 
-    let sysfs = Path::new("/sys/bus/usb/devices").exists();
-    report.push(
-        "dependencies",
-        "sysfs",
-        "sysfs USB devices",
-        if sysfs { "ok" } else { "warn" },
-        if sysfs {
-            "/sys/bus/usb/devices is available".to_string()
-        } else {
-            "sysfs is not available".to_string()
-        },
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let sysfs = Path::new("/sys/bus/usb/devices").exists();
+        report.push(
+            "dependencies",
+            "sysfs",
+            "sysfs USB devices",
+            if sysfs { "ok" } else { "warn" },
+            if sysfs {
+                "/sys/bus/usb/devices is available".to_string()
+            } else {
+                "sysfs is not available".to_string()
+            },
+        );
 
-    let (ok, text) = command_output(usbip, &["list", "-r", "localhost"]);
-    report.push(
-        "dependencies",
-        "usbip-list",
-        "usbip list -r localhost",
-        if ok { "ok" } else { "warn" },
-        if text.is_empty() { "no output".to_string() } else { text },
-    );
+        let (ok, text) = command_output(usbip, &["list", "-r", "localhost"]);
+        report.push(
+            "dependencies",
+            "usbip-list",
+            "usbip list -r localhost",
+            if ok { "ok" } else { "warn" },
+            if text.is_empty() { "no output".to_string() } else { text },
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        report.push(
+            "dependencies",
+            "sysfs",
+            "sysfs USB devices",
+            "skip",
+            "not applicable on this platform",
+        );
+        report.push(
+            "dependencies",
+            "usbip-list",
+            "usbip list -r localhost",
+            "skip",
+            "not applicable on this platform; the use side uses usbip.exe attach",
+        );
+    }
 }
 
 fn device_checks(report: &mut Report, focus: Option<&str>) {
@@ -833,6 +888,17 @@ async fn network_checks(report: &mut Report, cfg: &Config) {
                 "check the Worker URL and network connectivity",
             ),
         }
+    }
+
+    if cfg.role == "use" {
+        report.push(
+            "network",
+            "routes",
+            "Route candidates",
+            "skip",
+            "not applicable for the use side",
+        );
+        return;
     }
 
     let state = AppState::new(cfg.clone());

@@ -3,6 +3,12 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.6.1
+
+- Make diagnostics role-aware: usbipd service, sysfs and `usbip list` are
+  informational or skipped on the use side.
+- Add a role check and an install hint for the missing usbip-win client.
+
 ## v1.6.0
 
 - Add `zusb-bridge diagnose` for a single batch report: program/config,
