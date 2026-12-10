@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.10.1)
+## Downloads (v1.11.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.10.1
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.11.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -221,24 +221,22 @@ Share by index (or busid):
 zusb-bridge share 1
 ```
 
-The command shares the device and prints a connection string:
+The command shares the device and prints a case-sensitive alphanumeric token:
 
 ```text
-zusb-bridge://connect?signal=https%3A%2F%2Fzusb-bridge-signal.example.workers.dev&access=192.168.0.10%3A9443&port=9443&code=ABCD1234&busid=1-1
+ZUSB15ERehu241btwgNBUv8FlXpVQrNOpwQmKIzvFHgenUMRXSvkpVQgnT
 ```
 
-The string contains the signaling URL, the shared WSS port, the pairing code and
-the device busid. If no signaling URL is configured, it contains the direct
-access address instead.
+The token starts with `ZUSB1` and contains only letters and digits. The use
+side decodes it to recover the signaling URL (or direct access address), the
+shared WSS port, the pairing code and the device busid. Because there is no `&`
+or `://`, it is safe to paste directly into PowerShell or cmd without quoting.
 
 If the selected device is held by `hdc`/`adb`, or is a known HDC device
 (Rockchip `2207:5000`), `share` automatically routes it to the HDC/ADB protocol
 channel instead of USB/IP. It starts the HDC/ADB server if it is not running;
-no need to kill hdc/adb and no USB driver reset:
-
-```text
-zusb-bridge://connect?access=192.168.0.10%3A9443&service=hdc&port=8710&code=ABCD1234
-```
+no need to kill hdc/adb and no USB driver reset. The token then carries a
+service instead of a busid.
 
 Use `--service` to select a protocol service explicitly (the server is started
 if needed), or `--usbip` to force USB/IP sharing:
@@ -252,17 +250,17 @@ zusb-bridge share --usbip 1
 On the use side:
 
 ```bash
-zusb-bridge connect 'zusb-bridge://connect?...&busid=1-1'
-# or for HDC:
-zusb-bridge connect 'zusb-bridge://connect?...&service=hdc&port=8710&code=ABCD1234'
+zusb-bridge connect ZUSB15ERehu241btwgNBUv8FlXpVQrNOpwQmKIzvFHgenUMRXSvkpVQgnT
 # alias:
-zusb-bridge conn 'zusb-bridge://...'
+zusb-bridge conn ZUSB1...
 ```
 
-`connect` pairs through signaling (with direct fallback). For a USB device it
-attaches the device; for `service=hdc|adb` it starts the local protocol tunnel
-and prints the port and environment variable. It keeps running to hold the
-tunnel. Quote the string in the shell because it contains `&`.
+`connect` decodes the token, pairs through signaling (with direct fallback), and
+then either attaches the USB device or starts the HDC/ADB protocol tunnel. It
+prints the local port and environment variable and keeps running to hold the
+tunnel. No shell quoting is needed because the token contains only letters and
+digits. The legacy `zusb-bridge://connect?...` URL is still accepted for
+compatibility.
 
 `share` uses the running access instance if one exists. If none is running, it
 starts the access side in-process, prints the string and keeps serving the

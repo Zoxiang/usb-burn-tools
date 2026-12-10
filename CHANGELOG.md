@@ -3,6 +3,14 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.11.0
+
+- Replace the URL-style connection string with a case-sensitive alphanumeric
+  token: `ZUSB1` + base62(binary payload).
+- The token contains the signaling/access address, shared port, pairing code
+  and busid or service; `connect`/`conn` decodes it on the use side.
+- The legacy `zusb-bridge://` URL is still accepted for compatibility.
+
 ## v1.10.1
 
 - `share` now recognizes HDC devices by VID:PID (Rockchip 2207:5000) even when
