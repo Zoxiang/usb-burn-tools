@@ -474,6 +474,9 @@ fn export_linux(busid: &str, force: bool) -> Result<Vec<Device>> {
             };
             busid = current.busid.clone();
         }
+        // The generic "usb" driver can keep a device attached after a failed
+        // bind; release it before asking usbip-host to take over.
+        let _ = std::fs::write("/sys/bus/usb/drivers/usb/unbind", &busid);
         let (mut code, mut output) = run_usbip(&["bind", "-b", &busid]);
         if code != 0 {
             let busid_arg = format!("--busid={}", busid);

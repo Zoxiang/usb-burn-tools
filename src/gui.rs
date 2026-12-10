@@ -124,6 +124,11 @@ impl GuiApp {
         let devices = fetch_devices(port);
         let logs = fetch_logs(port);
         let config = fetch_config(port).unwrap_or(cfg);
+        let tab = if config.role == "use" {
+            Tab::Use
+        } else {
+            Tab::Access
+        };
         let signal_url = config.signal_url.clone();
         let access_address = config.access_address.clone();
         let poll_sender = sender.clone();
@@ -138,7 +143,7 @@ impl GuiApp {
             logs,
             config,
             update: None,
-            tab: Tab::Access,
+            tab,
             busy: None,
             notice: None,
             error: None,
@@ -206,6 +211,10 @@ impl GuiApp {
                             }
                             if let Some(output) = value.get("output").and_then(|value| value.as_str()) {
                                 self.ports_output = output.to_string();
+                            }
+                            if value.get("restartRequired").and_then(|value| value.as_bool()) == Some(true) {
+                                self.notice = Some("更新已安装，请重启程序".to_string());
+                                continue;
                             }
                             self.notice = Some(
                                 value
@@ -557,7 +566,7 @@ impl GuiApp {
                 );
                 if update.checksum_url.is_some() {
                     if ui.button("更新到最新版本").clicked() {
-                        self.spawn_action("正在下载并安装更新", Action::InstallUpdate);
+                        self.spawn_action("更新", Action::InstallUpdate);
                     }
                 } else {
                     ui.colored_label(
@@ -748,14 +757,17 @@ fn http_json(
     stream
         .read_to_end(&mut response)
         .map_err(|error| error.to_string())?;
-    let text = String::from_utf8_lossy(&response);
-    let (headers, body) = text
-        .split_once("\r\n\r\n")
+    let header_end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
         .ok_or("本地控制 API 返回了无效响应")?;
-    let body = if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        decode_chunked(body)?
+    let headers = String::from_utf8_lossy(&response[..header_end]).to_ascii_lowercase();
+    let body_bytes = &response[header_end + 4..];
+    let body = if headers.contains("transfer-encoding: chunked") {
+        let decoded = decode_chunked(body_bytes)?;
+        String::from_utf8_lossy(&decoded).into_owned()
     } else {
-        body.to_string()
+        String::from_utf8_lossy(body_bytes).into_owned()
     };
     let value: Value = serde_json::from_str(&body)
         .map_err(|error| format!("解析本地控制 API 响应失败: {error}"))?;
@@ -769,26 +781,31 @@ fn http_json(
     Ok(value)
 }
 
-fn decode_chunked(body: &str) -> Result<String, String> {
-    let mut output = String::new();
-    let mut rest = body;
+fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
     loop {
-        let (size_line, remaining) = rest
-            .split_once("\r\n")
+        let position = rest
+            .windows(2)
+            .position(|window| window == b"\r\n")
             .ok_or("invalid chunked response")?;
+        let size_line = std::str::from_utf8(&rest[..position]).map_err(|error| error.to_string())?;
         let size = usize::from_str_radix(
             size_line.trim().split(';').next().unwrap_or("0"),
             16,
         )
         .map_err(|error| error.to_string())?;
+        rest = &rest[position + 2..];
         if size == 0 {
             break;
         }
-        if remaining.len() < size {
+        if rest.len() < size {
             return Err("truncated chunked response".to_string());
         }
-        output.push_str(&remaining[..size]);
-        rest = remaining[size..].strip_prefix("\r\n").unwrap_or(&remaining[size..]);
+        output.extend_from_slice(&rest[..size]);
+        rest = &rest[size..];
+        if rest.starts_with(b"\r\n") {
+            rest = &rest[2..];
+        }
     }
     Ok(output)
 }

@@ -3,6 +3,14 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.5.2
+
+- Release the generic `usb` driver before retrying `usbip bind`, fixing devices
+  that stay on `usb` instead of `usbip-host`.
+- Show the correct "update installed, restart required" message.
+- Decode chunked local HTTP responses byte-safely in the native GUI.
+- Open the Use tab when the configured role is use.
+
 ## v1.5.1
 
 - Avoid polling the device list from the native GUI every two seconds; use the
