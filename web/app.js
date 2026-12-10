@@ -7,6 +7,8 @@ const state = {
   role: '',
   accessDevices: [],
   useDevices: [],
+  useServices: [],
+  serviceTunnels: [],
   logs: [],
   accessRunning: false,
   connected: false,
@@ -183,8 +185,12 @@ async function pair() {
   }
   state.connected = true;
   state.useDevices = res.devices || [];
+  state.useServices = res.services || [];
+  state.serviceTunnels = [];
   renderUseDevices();
+  renderServices();
   $('#devicesCard').classList.remove('hidden');
+  if (state.useServices.length) $('#servicesCard').classList.remove('hidden');
   $('#pairResult').textContent = signalUrl ? '已通过信令发现并直连' : '已配对';
   setStatus(true, '已连接（直连）');
   toast('配对成功');
@@ -201,6 +207,60 @@ async function testAccess() {
   } else {
     $('#pairResult').textContent = '连接失败: ' + (res.error || '');
     toast('连接失败', 'error');
+  }
+}
+
+function renderServices() {
+  const list = $('#serviceList');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!state.useServices || !state.useServices.length) {
+    list.textContent = '接入端没有检测到 HDC/ADB 服务。';
+    $('#servicesCard').classList.add('hidden');
+    return;
+  }
+  $('#servicesCard').classList.remove('hidden');
+  for (const service of state.useServices) {
+    const running = (state.serviceTunnels || []).find((t) => t.id === service.id);
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.textContent = service.name + ' (' + service.port + ')';
+    const status = document.createElement('span');
+    status.className = 'chip ' + (running ? 'on' : 'off');
+    status.textContent = running ? ('本地 127.0.0.1:' + running.localPort) : '未启动';
+    const btn = document.createElement('button');
+    btn.className = 'btn small ' + (running ? 'danger' : 'primary');
+    btn.textContent = running ? '停止' : '启动';
+    btn.addEventListener('click', () => toggleService(service, running));
+    row.append(label, status, btn);
+    if (running) {
+      const hint = document.createElement('div');
+      hint.className = 'muted small';
+      hint.textContent = service.id === 'hdc'
+        ? '设置 OHOS_HDC_SERVER_PORT=' + running.localPort
+        : '设置 ANDROID_ADB_SERVER_PORT=' + running.localPort;
+      row.appendChild(hint);
+    }
+    list.appendChild(row);
+  }
+}
+
+async function toggleService(service, running) {
+  try {
+    if (running) {
+      await window.api.useServiceStop(service.id);
+      toast('已停止 ' + service.name);
+    } else {
+      const res = await window.api.useServiceStart(service.id);
+      toast(service.name + ' 本地端口 ' + res.localPort);
+    }
+    const status = await window.api.getStatus();
+    state.useServices = status.useServices || [];
+    state.serviceTunnels = status.serviceTunnels || [];
+    renderServices();
+  } catch (e) {
+    toast(e.message || '操作失败', 'error');
   }
 }
 
@@ -484,6 +544,11 @@ function bindEvents() {
         state.useDevices = ev.devices || [];
         renderUseDevices();
         $('#devicesCard').classList.remove('hidden');
+        break;
+      case 'services':
+        state.useServices = ev.services || [];
+        state.serviceTunnels = ev.tunnels || [];
+        renderServices();
         break;
       case 'open_error':
         toast('打开设备失败: ' + (ev.message || ''), 'error');

@@ -28,6 +28,11 @@
       request('/api/use/pair', { method: 'POST', body: { address, code, signalUrl } }),
     useTestAccess: async (address) =>
       request('/api/use/test', { method: 'POST', body: { address } }),
+    useServiceStart: async (id) =>
+      request('/api/use/service/start', { method: 'POST', body: { id } }),
+    useServiceStop: async (id) =>
+      request('/api/use/service/stop', { method: 'POST', body: { id } }),
+    getStatus: async () => (await request('/api/status')).status,
     useAttach: async (busid) => request('/api/use/attach', { method: 'POST', body: { busid } }),
     useDetach: async (port) => request('/api/use/detach', { method: 'POST', body: { port } }),
     usePorts: async () => request('/api/use/ports', { method: 'POST' }),
@@ -40,6 +45,7 @@
       let lastCode = '';
       let lastDevices = '';
       let lastUseDevices = '';
+      let lastServices = '';
       let lastRunning = null;
       const timer = setInterval(async () => {
         try {
@@ -65,6 +71,18 @@
           if (useSig !== lastUseDevices) {
             lastUseDevices = useSig;
             callback({ type: 'use-devices', devices: useDevices });
+          }
+          const servicesSig = JSON.stringify({
+            services: status.useServices || [],
+            tunnels: status.serviceTunnels || [],
+          });
+          if (servicesSig !== lastServices) {
+            lastServices = servicesSig;
+            callback({
+              type: 'services',
+              services: status.useServices || [],
+              tunnels: status.serviceTunnels || [],
+            });
           }
         } catch (e) { /* server not ready yet */ }
       }, 2000);

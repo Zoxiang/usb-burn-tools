@@ -110,6 +110,12 @@
         <p id="pairResult" class="muted small"></p>
       </div>
 
+      <div class="card hidden" id="servicesCard">
+        <div class="card-head"><h2>调试服务</h2></div>
+        <div id="serviceList" class="muted small">配对后显示可用的 HDC/ADB 服务。</div>
+        <p class="muted small">HDC 使用前设置 <code>OHOS_HDC_SERVER_PORT</code>；ADB 使用前设置 <code>ANDROID_ADB_SERVER_PORT</code> 指向本地端口。</p>
+      </div>
+
       <div class="card hidden" id="devicesCard">
         <div class="card-head"><h2>共享设备</h2></div>
         <table class="table">

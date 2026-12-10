@@ -5,7 +5,11 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::SignatureScheme;
 use std::{
-    sync::{Arc, Mutex as StdMutex},
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, Mutex as StdMutex,
+    },
     time::Duration,
 };
 use tokio::{net::TcpStream, sync::{mpsc, Mutex}};
@@ -66,14 +70,23 @@ impl ServerCertVerifier for CapturingVerifier {
 pub enum ClientEvent {
     Control(serde_json::Value),
     Binary { channel: u32, payload: Vec<u8> },
+    ChannelClosed(u32),
     Closed,
+}
+
+#[derive(Debug, Clone)]
+pub struct PairResult {
+    pub devices: Vec<crate::devices::Device>,
+    pub services: Vec<crate::devices::Service>,
 }
 
 pub struct DirectClient {
     sink: Arc<Mutex<WsSink>>,
-    events: Mutex<Option<mpsc::Receiver<ClientEvent>>>,
+    control: Mutex<mpsc::Receiver<ClientEvent>>,
+    channels: Arc<StdMutex<HashMap<u32, mpsc::Sender<ClientEvent>>>>,
     pub fingerprint: String,
     key: StdMutex<Option<[u8; 32]>>,
+    next_channel: AtomicU32,
 }
 
 impl DirectClient {
@@ -95,24 +108,47 @@ impl DirectClient {
             .map_err(|_| anyhow!("TLS handshake with {host}:{port} timed out"))??;
         let ws = WebSocketStream::from_raw_socket(tls, Role::Client, None).await;
         let (sink, stream) = ws.split();
-        let (tx, rx) = mpsc::channel(64);
+        let (control_tx, control_rx) = mpsc::channel(64);
+        let channels: Arc<StdMutex<HashMap<u32, mpsc::Sender<ClientEvent>>>> =
+            Arc::new(StdMutex::new(HashMap::new()));
+        let reader_channels = channels.clone();
         tokio::spawn(async move {
             let mut stream = stream;
             while let Some(Ok(msg)) = stream.next().await {
                 match msg {
                     Message::Text(text) => {
-                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
-                            if tx.send(ClientEvent::Control(value)).await.is_err() {
-                                break;
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                            continue;
+                        };
+                        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if kind == "close" {
+                            if let Some(channel) =
+                                value.get("channel").and_then(|c| c.as_u64())
+                            {
+                                let sender = reader_channels
+                                    .lock()
+                                    .unwrap()
+                                    .get(&(channel as u32))
+                                    .cloned();
+                                if let Some(sender) = sender {
+                                    let _ = sender
+                                        .send(ClientEvent::ChannelClosed(channel as u32))
+                                        .await;
+                                }
+                                continue;
                             }
                         }
+                        let _ = control_tx.send(ClientEvent::Control(value)).await;
                     }
                     Message::Binary(data) => {
                         if data.len() >= 4 {
-                            let channel = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                            let channel =
+                                u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
                             let payload = data[4..].to_vec();
-                            if tx.send(ClientEvent::Binary { channel, payload }).await.is_err() {
-                                break;
+                            let sender =
+                                reader_channels.lock().unwrap().get(&channel).cloned();
+                            if let Some(sender) = sender {
+                                let _ = sender.send(ClientEvent::Binary { channel, payload }).await;
                             }
                         }
                     }
@@ -120,7 +156,16 @@ impl DirectClient {
                     _ => {}
                 }
             }
-            let _ = tx.send(ClientEvent::Closed).await;
+            let _ = control_tx.send(ClientEvent::Closed).await;
+            let senders: Vec<_> = reader_channels
+                .lock()
+                .unwrap()
+                .drain()
+                .map(|(_, sender)| sender)
+                .collect();
+            for sender in senders {
+                let _ = sender.send(ClientEvent::Closed).await;
+            }
         });
 
         let fingerprint = certs
@@ -135,9 +180,11 @@ impl DirectClient {
 
         Ok(Self {
             sink: Arc::new(Mutex::new(sink)),
-            events: Mutex::new(Some(rx)),
+            control: Mutex::new(control_rx),
+            channels,
             fingerprint,
             key: StdMutex::new(None),
+            next_channel: AtomicU32::new(1),
         })
     }
 
@@ -158,24 +205,78 @@ impl DirectClient {
         Ok(())
     }
 
-    pub async fn recv(&self) -> ClientEvent {
-        let mut guard = self.events.lock().await;
-        match guard.as_mut() {
-            Some(rx) => rx.recv().await.unwrap_or(ClientEvent::Closed),
-            None => ClientEvent::Closed,
+    pub async fn recv_control(&self) -> ClientEvent {
+        let mut guard = self.control.lock().await;
+        guard.recv().await.unwrap_or(ClientEvent::Closed)
+    }
+
+    pub fn alloc_channel(&self) -> u32 {
+        let channel = self.next_channel.fetch_add(1, Ordering::Relaxed);
+        if channel == 0 {
+            self.next_channel.fetch_add(1, Ordering::Relaxed)
+        } else {
+            channel
         }
     }
 
-    pub fn take_events(&self) -> Option<mpsc::Receiver<ClientEvent>> {
-        self.events.blocking_lock().take()
+    pub fn release_channel(&self, channel: u32) {
+        self.channels.lock().unwrap().remove(&channel);
     }
 
-    pub async fn pair(&self, code: &str) -> Result<Vec<crate::devices::Device>> {
+    pub async fn open_target(
+        &self,
+        channel: u32,
+        target: &str,
+        busid: &str,
+    ) -> Result<mpsc::Receiver<ClientEvent>> {
+        let (sender, receiver) = mpsc::channel(64);
+        self.channels.lock().unwrap().insert(channel, sender);
+        self.send_json(serde_json::json!({
+            "type": "open",
+            "channel": channel,
+            "target": target,
+            "busid": busid,
+        }))
+        .await?;
+
+        loop {
+            match self.recv_control().await {
+                ClientEvent::Control(value) => {
+                    let event_channel = value
+                        .get("channel")
+                        .and_then(|c| c.as_u64())
+                        .unwrap_or(0) as u32;
+                    if event_channel != channel {
+                        continue;
+                    }
+                    match value.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                        "open_ok" => return Ok(receiver),
+                        "open_error" => {
+                            self.release_channel(channel);
+                            let message = value
+                                .get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("open failed");
+                            bail!("{message}");
+                        }
+                        _ => {}
+                    }
+                }
+                ClientEvent::Closed => {
+                    self.release_channel(channel);
+                    bail!("Connection closed while opening a channel");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub async fn pair(&self, code: &str) -> Result<PairResult> {
         let code = secure::normalize_code(code)?;
         self.send_json(serde_json::json!({ "type": "hello" })).await?;
 
         let salt = loop {
-            match self.recv().await {
+            match self.recv_control().await {
                 ClientEvent::Control(v) => {
                     match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                         "hello_ack" => {
@@ -201,7 +302,7 @@ impl DirectClient {
         self.send_json(serde_json::json!({ "type": "pair", "pairingHash": hash })).await?;
 
         let paired = loop {
-            match self.recv().await {
+            match self.recv_control().await {
                 ClientEvent::Control(v) => match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                     "paired" => break v,
                     "error" => {
@@ -235,7 +336,7 @@ impl DirectClient {
         })).await?;
 
         loop {
-            match self.recv().await {
+            match self.recv_control().await {
                 ClientEvent::Control(v) => match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                     "verified" => break,
                     "error" => {
@@ -255,7 +356,12 @@ impl DirectClient {
             .cloned()
             .and_then(|d| serde_json::from_value::<Vec<crate::devices::Device>>(d).ok())
             .unwrap_or_default();
-        Ok(devices)
+        let services = paired
+            .get("services")
+            .cloned()
+            .and_then(|s| serde_json::from_value::<Vec<crate::devices::Service>>(s).ok())
+            .unwrap_or_default();
+        Ok(PairResult { devices, services })
     }
 
     pub async fn close(&self) {
@@ -264,10 +370,6 @@ impl DirectClient {
 }
 
 impl DirectClient {
-    pub async fn open(&self, channel: u32, busid: &str) -> Result<()> {
-        self.send_json(serde_json::json!({ "type": "open", "channel": channel, "busid": busid })).await
-    }
-
     pub async fn close_channel(&self, channel: u32) -> Result<()> {
         self.send_json(serde_json::json!({ "type": "close", "channel": channel })).await
     }
@@ -277,7 +379,7 @@ impl DirectClient {
     pub async fn test_connection(&self) -> Result<()> {
         self.send_json(serde_json::json!({ "type": "hello" })).await?;
         loop {
-            match self.recv().await {
+            match self.recv_control().await {
                 ClientEvent::Control(v) => match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                     "hello_ack" => return Ok(()),
                     "error" => {

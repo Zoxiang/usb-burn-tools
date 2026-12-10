@@ -3,6 +3,13 @@
 All notable changes to zusb-bridge are documented here. GitHub Release notes
 are generated from the matching section of this file.
 
+## v1.7.0
+
+- Add HDC/ADB protocol sharing: the access side detects the HDC and ADB
+  servers and the use side forwards them through the authenticated P2P tunnel.
+- Add `use --service hdc|adb`, service start/stop API and web/native UI cards.
+- This avoids the USB/IP driver handoff that can reset HDC devices.
+
 ## v1.6.1
 
 - Make diagnostics role-aware: usbipd service, sysfs and `usbip list` are

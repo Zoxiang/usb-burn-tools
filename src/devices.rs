@@ -14,6 +14,14 @@ pub struct Holder {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Service {
+    pub id: String,
+    pub name: String,
+    pub port: u16,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
     pub busid: String,
     pub vid: String,
@@ -653,6 +661,37 @@ pub fn local_subnets() -> Vec<(std::net::Ipv4Addr, std::net::Ipv4Addr)> {
     result.sort();
     result.dedup();
     result
+}
+
+/// Debug services listening on the access side that can be shared at the
+/// protocol level (HDC/ADB) instead of exporting the USB device.
+pub fn services() -> Vec<Service> {
+    let mut services = Vec::new();
+    if port_open(8710) {
+        services.push(Service {
+            id: "hdc".to_string(),
+            name: "HDC Server".to_string(),
+            port: 8710,
+            description: "OpenHarmony HDC server (OHOS_HDC_SERVER_PORT)".to_string(),
+        });
+    }
+    if port_open(5037) {
+        services.push(Service {
+            id: "adb".to_string(),
+            name: "ADB Server".to_string(),
+            port: 5037,
+            description: "Android Debug Bridge server (ANDROID_ADB_SERVER_PORT)".to_string(),
+        });
+    }
+    services
+}
+
+fn port_open(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &format!("127.0.0.1:{port}").parse().unwrap(),
+        Duration::from_millis(200),
+    )
+    .is_ok()
 }
 
 pub fn local_addresses() -> Vec<String> {

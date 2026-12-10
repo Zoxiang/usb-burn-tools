@@ -1,7 +1,7 @@
 use crate::{
-    client::DirectClient,
+    client::{DirectClient, PairResult},
     config::Config,
-    devices::{self, Device},
+    devices::{self, Device, Service},
     secure, server::DirectServer, signaling::SignalingClient, tunnel,
 };
 use anyhow::{anyhow, bail, Result};
@@ -25,6 +25,19 @@ pub struct LogEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ServiceTunnelStatus {
+    pub id: String,
+    pub local_port: u16,
+}
+
+struct ServiceTunnel {
+    id: String,
+    local_port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     pub role: String,
     pub access_running: bool,
@@ -35,6 +48,8 @@ pub struct Status {
     pub shared: Vec<Device>,
     pub use_paired: bool,
     pub use_devices: Vec<Device>,
+    pub use_services: Vec<Service>,
+    pub service_tunnels: Vec<ServiceTunnelStatus>,
     pub access_address: String,
     pub tunnel_port: u16,
     pub signal_url: String,
@@ -54,6 +69,8 @@ pub struct AppState {
     pub client: Option<Arc<DirectClient>>,
     pub signal: Option<Arc<SignalingClient>>,
     pub use_devices: Vec<Device>,
+    pub use_services: Vec<Service>,
+    service_tunnels: Vec<ServiceTunnel>,
     pub paired: bool,
     pub logs: VecDeque<LogEntry>,
     pub tunnel_running: bool,
@@ -110,6 +127,8 @@ impl AppState {
             client: None,
             signal: None,
             use_devices: Vec::new(),
+            use_services: Vec::new(),
+            service_tunnels: Vec::new(),
             paired: false,
             logs: VecDeque::new(),
             tunnel_running: false,
@@ -148,6 +167,15 @@ impl AppState {
             shared: devices.into_iter().filter(|d| d.exported).collect(),
             use_paired: self.paired,
             use_devices: self.use_devices.clone(),
+            use_services: self.use_services.clone(),
+            service_tunnels: self
+                .service_tunnels
+                .iter()
+                .map(|tunnel| ServiceTunnelStatus {
+                    id: tunnel.id.clone(),
+                    local_port: tunnel.local_port,
+                })
+                .collect(),
             access_address: self.cfg.access_address.clone(),
             tunnel_port: self.cfg.tunnel_port,
             signal_url: self.cfg.signal_url.clone(),
@@ -330,7 +358,7 @@ impl AppState {
         Ok(())
     }
 
-    pub async fn pair_signal(&mut self, url: &str, code: &str) -> Result<Vec<Device>> {
+    pub async fn pair_signal(&mut self, url: &str, code: &str) -> Result<PairResult> {
         self.cfg.signal_url = url.to_string();
         let _ = crate::config::save(&self.cfg);
         let (signal, endpoints) = SignalingClient::connect_use(url, code).await?;
@@ -354,9 +382,9 @@ impl AppState {
         let mut last_error = None;
         for endpoint in ranked {
             match self.pair(&endpoint, code).await {
-                Ok(devices) => {
+                Ok(result) => {
                     let _ = crate::config::save(&self.cfg);
-                    return Ok(devices);
+                    return Ok(result);
                 }
                 Err(error) => {
                     self.log("warn", format!("Endpoint {endpoint} failed: {error}"));
@@ -370,19 +398,78 @@ impl AppState {
         Err(last_error.unwrap_or_else(|| anyhow!("No reachable access endpoint")))
     }
 
-    pub async fn pair(&mut self, address: &str, code: &str) -> Result<Vec<Device>> {
+    pub async fn pair(&mut self, address: &str, code: &str) -> Result<PairResult> {
         let (host, port) = parse_address(address);
         if host.is_empty() {
             bail!("Access-side address is required (host:port)");
         }
         let client = DirectClient::connect(&host, port).await?;
-        let devices = client.pair(code).await?;
+        let result = client.pair(code).await?;
         self.client = Some(Arc::new(client));
         self.paired = true;
-        self.use_devices = devices.clone();
+        self.use_devices = result.devices.clone();
+        self.use_services = result.services.clone();
         self.cfg.access_address = format!("{host}:{port}");
         self.log("info", format!("Paired with {host}:{port}"));
-        Ok(devices)
+        Ok(result)
+    }
+
+    pub async fn start_service(&mut self, id: &str) -> Result<u16> {
+        if let Some(tunnel) = self.service_tunnels.iter().find(|tunnel| tunnel.id == id) {
+            return Ok(tunnel.local_port);
+        }
+        let service = self
+            .use_services
+            .iter()
+            .find(|service| service.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Service {id} is not available on the access side"))?;
+        let client = self
+            .client
+            .clone()
+            .ok_or_else(|| anyhow!("Pair with the access side first"))?;
+        let base = service.port.saturating_add(10_000);
+        let mut last_error = None;
+        for offset in 0..10u16 {
+            let local_port = base.saturating_add(offset);
+            match tokio::net::TcpListener::bind(("127.0.0.1", local_port)).await {
+                Ok(listener) => {
+                    let target = service.id.clone();
+                    let task = tokio::spawn(async move {
+                        if let Err(error) =
+                            tunnel::run_service_tunnel(client, listener, &target).await
+                        {
+                            eprintln!("[service] {error}");
+                        }
+                    });
+                    self.service_tunnels.push(ServiceTunnel {
+                        id: id.to_string(),
+                        local_port,
+                        task,
+                    });
+                    self.log(
+                        "info",
+                        format!("Service {id} listening on 127.0.0.1:{local_port}"),
+                    );
+                    return Ok(local_port);
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(anyhow!(
+            "No free local port for {id}: {}",
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "unknown error".to_string())
+        ))
+    }
+
+    pub fn stop_service(&mut self, id: &str) {
+        if let Some(index) = self.service_tunnels.iter().position(|tunnel| tunnel.id == id) {
+            let tunnel = self.service_tunnels.remove(index);
+            tunnel.task.abort();
+            self.log("info", format!("Service {id} stopped"));
+        }
     }
 
     pub async fn test_access(&self, address: &str) -> Result<String> {
@@ -617,6 +704,9 @@ impl AppState {
             client.close().await;
         }
         self.paired = false;
+        for tunnel in self.service_tunnels.drain(..) {
+            tunnel.task.abort();
+        }
         if let Some(signal) = self.signal.take() {
             signal.close().await;
         }

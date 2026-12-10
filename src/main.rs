@@ -67,6 +67,9 @@ enum Commands {
         attach: Option<String>,
         #[arg(long)]
         detach: Option<String>,
+        /// Start a protocol service tunnel after pairing (hdc or adb)
+        #[arg(long)]
+        service: Option<String>,
     },
     List {
         #[arg(long)]
@@ -289,6 +292,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             signal_url,
             attach,
             detach,
+            service,
         } => {
             let mut cfg = config::load();
             cfg.role = "use".into();
@@ -299,19 +303,29 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             config::save(&cfg)?;
             let mut state = AppState::new(cfg.clone());
-            let devices = if let Some(url) = signal_url {
+            let paired = if let Some(url) = signal_url {
                 state.pair_signal(&url, &pair).await?
             } else {
                 state.pair(&host, &pair).await?
             };
             println!(
                 "Paired; shared devices: {}",
-                devices
+                paired
+                    .devices
                     .iter()
                     .map(|d| d.busid.clone())
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            if let Some(service) = &service {
+                let local_port = state.start_service(service).await?;
+                println!("Service {service} listening on 127.0.0.1:{local_port}");
+                match service.as_str() {
+                    "hdc" => println!("Set OHOS_HDC_SERVER_PORT={local_port}"),
+                    "adb" => println!("Set ANDROID_ADB_SERVER_PORT={local_port}"),
+                    _ => {}
+                }
+            }
             if let Some(busid) = attach {
                 state.attach(&busid).await?;
                 println!("Attached {busid}");

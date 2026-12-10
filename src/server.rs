@@ -157,11 +157,13 @@ async fn handle_connection(
                                 state.key = Some(key);
                                 let server_hmac = secure::hmac_hex(&key, &format!("server:{fingerprint}"));
                                 let list = devices.lock().await.clone();
+                                let services = crate::devices::services();
                                 let _ = sink.send(Message::Text(
                                     serde_json::json!({
                                         "type": "paired",
                                         "sessionId": state.session_id,
                                         "devices": list,
+                                        "services": services,
                                         "serverHmac": server_hmac,
                                     }).to_string(),
                                 )).await;
@@ -197,7 +199,26 @@ async fn handle_connection(
                                     )).await;
                                     continue;
                                 }
-                                match TcpStream::connect(("127.0.0.1", 3240)).await {
+                                let target = value
+                                    .get("target")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("usbip");
+                                let port = match target {
+                                    "usbip" => 3240,
+                                    "hdc" => 8710,
+                                    "adb" => 5037,
+                                    _ => {
+                                        let _ = sink.send(Message::Text(
+                                            serde_json::json!({
+                                                "type": "open_error",
+                                                "channel": channel,
+                                                "message": format!("unsupported target {target}")
+                                            }).to_string(),
+                                        )).await;
+                                        continue;
+                                    }
+                                };
+                                match TcpStream::connect(("127.0.0.1", port)).await {
                                     Ok(socket) => {
                                         let (mut reader, writer) = socket.into_split();
                                         let tx = tx.clone();
@@ -225,7 +246,11 @@ async fn handle_connection(
                                     }
                                     Err(_) => {
                                         let _ = sink.send(Message::Text(
-                                            serde_json::json!({ "type": "open_error", "channel": channel, "message": "Cannot connect to local usbipd (127.0.0.1:3240)" }).to_string(),
+                                            serde_json::json!({
+                                                "type": "open_error",
+                                                "channel": channel,
+                                                "message": format!("Cannot connect to local service {target} (127.0.0.1:{port})")
+                                            }).to_string(),
                                         )).await;
                                     }
                                 }

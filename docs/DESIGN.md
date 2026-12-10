@@ -86,7 +86,27 @@ Binding the certificate fingerprint to the pairing code prevents a LAN MITM: an 
 - usbipd-win's bind persists across reboot, attachment does not; the tunnel
   re-establishes on the next pairing.
 
-## 6. Data path
+## 6. Protocol services (HDC/ADB)
+
+Some devices (notably OpenHarmony HDC devices) reset when the USB/IP host
+driver takes over. For those, zusb-bridge can share the debug service instead
+of the USB device:
+
+- The access side detects the HDC server (`127.0.0.1:8710`) and ADB server
+  (`127.0.0.1:5037`) and advertises them in the `paired` message.
+- The use side starts a local TCP listener and opens a WSS channel with
+  `target: "hdc"` or `target: "adb"`; the access side connects to the local
+  service port and pipes the protocol.
+- The remote tool connects to the local listener:
+  `OHOS_HDC_SERVER_PORT=<localPort>` for HDC, `ANDROID_ADB_SERVER_PORT=<localPort>`
+  for ADB.
+- The target is restricted to `usbip`, `hdc` and `adb`; arbitrary localhost
+  ports are not allowed.
+
+This keeps USB/IP for devices that support it, while giving HDC/ADB a path that
+does not require a USB driver handoff.
+
+## 7. Data path
 
 1. Use side pairs and receives the shared device list.
 2. Connect → local TCP listener on `127.0.0.1:3240`.
@@ -95,14 +115,14 @@ Binding the certificate fingerprint to the pairing code prevents a LAN MITM: an 
 5. The access side connects to its local `usbipd`/`usbipd-win` on 3240 and pipes bytes.
 6. Detach → `usbip detach` and close the channel.
 
-## 7. CLI/GUI
+## 8. CLI/GUI
 
 One binary serves the CLI, a local web UI, and (on Windows) a native Rust GUI
 built with egui/eframe. All front-ends share one running instance via the local
 control API on `127.0.0.1:8322`; the native window is a client of that API and
 does not use a browser or WebView. `gui --web` keeps the browser UI.
 
-## 8. Limitations
+## 9. Limitations
 
 - **No NAT traversal.** Signaling only discovers the access endpoint; it must be
   reachable from the use side (public IP, port forwarding, or a VPN).
@@ -114,7 +134,7 @@ does not use a browser or WebView. `gui --web` keeps the browser UI.
 - Cloudflare signaling is unauthenticated by design: a valid code is required to
   complete the direct handshake or forge the endpoint HMAC.
 
-## 9. Diagnostics
+## 10. Diagnostics
 
 - `zusb-bridge diagnose` runs one report covering program/version, config,
   privileges, USB/IP dependencies, devices, holders, network/signaling and
@@ -126,7 +146,7 @@ does not use a browser or WebView. `gui --web` keeps the browser UI.
   re-enumerates, the report classifies it as a device-initiated reset and
   suggests HDC keepalive, HDC TCP mode or fastboot/Loader mode.
 
-## 10. Update checks
+## 11. Update checks
 
 - Query `GET https://api.github.com/repos/Zoxiang/zusb-bridge/releases/latest`
   and compare the tag with `CARGO_PKG_VERSION` (semver).
@@ -140,7 +160,7 @@ does not use a browser or WebView. `gui --web` keeps the browser UI.
 - Checks are cached for five minutes to stay below the unauthenticated GitHub
   API rate limit.
 
-## 11. Roadmap
+## 12. Roadmap
 
 - LAN discovery (UDP/mDNS).
 - Multiple simultaneous attach sessions.

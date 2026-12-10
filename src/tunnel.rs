@@ -1,26 +1,60 @@
 use crate::client::{ClientEvent, DirectClient};
-use anyhow::{bail, Result};
+use anyhow::Result;
 use std::sync::Arc;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
 };
 
-/*
- * Use-side local tunnel:
- *   usbip.exe attach -r 127.0.0.1 -b <busid>
- *   -> 127.0.0.1:<port> -> WSS -> access side -> local usbipd:3240
- */
+/// Use-side local tunnel for USB/IP:
+///   usbip.exe attach -r 127.0.0.1 -b <busid>
+///   -> 127.0.0.1:<port> -> WSS -> access side -> local usbipd:3240
 pub async fn run_tunnel(client: Arc<DirectClient>, port: u16, busid: String) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let (socket, _) = listener.accept().await?;
-    let (mut reader, mut writer) = socket.into_split();
-    let channel = 1u32;
-    client.open(channel, &busid).await?;
+    let channel = client.alloc_channel();
+    let mut events = client.open_target(channel, "usbip", &busid).await?;
+    let result = pipe(client.clone(), socket, channel, &mut events).await;
+    let _ = client.close_channel(channel).await;
+    client.release_channel(channel);
+    result
+}
 
-    let mut events = client
-        .take_events()
-        .ok_or_else(|| anyhow::anyhow!("tunnel events already consumed"))?;
+/// Use-side local listener for a protocol service (HDC/ADB). Each local
+/// connection opens a new WSS channel to the access-side service port.
+pub async fn run_service_tunnel(
+    client: Arc<DirectClient>,
+    listener: TcpListener,
+    target: &str,
+) -> Result<()> {
+    loop {
+        let (socket, _) = listener.accept().await?;
+        let client = client.clone();
+        let target = target.to_string();
+        tokio::spawn(async move {
+            let channel = client.alloc_channel();
+            match client.open_target(channel, &target, "").await {
+                Ok(mut events) => {
+                    if let Err(error) = pipe(client.clone(), socket, channel, &mut events).await {
+                        eprintln!("[service] {error}");
+                    }
+                    let _ = client.close_channel(channel).await;
+                    client.release_channel(channel);
+                }
+                Err(error) => eprintln!("[service] {error}"),
+            }
+        });
+    }
+}
+
+async fn pipe(
+    client: Arc<DirectClient>,
+    socket: TcpStream,
+    channel: u32,
+    events: &mut mpsc::Receiver<ClientEvent>,
+) -> Result<()> {
+    let (mut reader, mut writer) = socket.into_split();
     let mut buf = vec![0u8; 65536];
 
     loop {
@@ -45,17 +79,9 @@ pub async fn run_tunnel(client: Arc<DirectClient>, port: u16, busid: String) -> 
                             }
                         }
                     }
-                    Some(ClientEvent::Control(value)) => {
-                        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                        if kind == "open_error" {
-                            let message = value.get("message").and_then(|m| m.as_str()).unwrap_or("open failed");
-                            bail!("open failed: {message}");
-                        }
-                        if kind == "close" {
-                            break;
-                        }
-                    }
+                    Some(ClientEvent::ChannelClosed(ch)) if ch == channel => break,
                     Some(ClientEvent::Closed) | None => break,
+                    _ => {}
                 }
             }
         }

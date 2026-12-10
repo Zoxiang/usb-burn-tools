@@ -176,7 +176,11 @@ async fn api_use_pair(State(state): State<Shared>, Json(body): Json<Value>) -> R
         state.pair_signal(&signal_url, &code).await
     };
     match result {
-        Ok(devices) => ok(json!({ "ok": true, "devices": devices })),
+        Ok(paired) => ok(json!({
+            "ok": true,
+            "devices": paired.devices,
+            "services": paired.services,
+        })),
         Err(error) => err(error),
     }
 }
@@ -188,6 +192,22 @@ async fn api_use_test(State(state): State<Shared>, Json(body): Json<Value>) -> R
         Ok(address) => ok(json!({ "ok": true, "address": address })),
         Err(error) => err(error),
     }
+}
+
+async fn api_use_service_start(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut state = state.lock().await;
+    match state.start_service(&id).await {
+        Ok(local_port) => ok(json!({ "ok": true, "id": id, "localPort": local_port })),
+        Err(error) => err(error),
+    }
+}
+
+async fn api_use_service_stop(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut state = state.lock().await;
+    state.stop_service(&id);
+    ok(json!({ "ok": true }))
 }
 
 async fn api_use_attach(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
@@ -291,6 +311,8 @@ pub async fn serve(state: Shared, port: u16, open: bool) -> anyhow::Result<()> {
         .route("/api/access/stop", post(api_access_stop))
         .route("/api/use/pair", post(api_use_pair))
         .route("/api/use/test", post(api_use_test))
+        .route("/api/use/service/start", post(api_use_service_start))
+        .route("/api/use/service/stop", post(api_use_service_stop))
         .route("/api/use/attach", post(api_use_attach))
         .route("/api/use/detach", post(api_use_detach))
         .route("/api/use/ports", post(api_use_ports))

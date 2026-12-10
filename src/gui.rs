@@ -44,6 +44,8 @@ enum Action {
     },
     Attach(String),
     Detach(String),
+    StartService(String),
+    StopService(String),
     Ports,
     SaveConfig(Config),
     CheckUpdate,
@@ -211,6 +213,19 @@ impl GuiApp {
                             }
                             if let Some(output) = value.get("output").and_then(|value| value.as_str()) {
                                 self.ports_output = output.to_string();
+                            }
+                            if let Some(port) = value.get("localPort").and_then(|value| value.as_u64()) {
+                                let id = value.get("id").and_then(|value| value.as_str()).unwrap_or("");
+                                self.notice = Some(match id {
+                                    "hdc" => format!(
+                                        "HDC 服务已启动: 127.0.0.1:{port}，设置 OHOS_HDC_SERVER_PORT={port}"
+                                    ),
+                                    "adb" => format!(
+                                        "ADB 服务已启动: 127.0.0.1:{port}，设置 ANDROID_ADB_SERVER_PORT={port}"
+                                    ),
+                                    _ => format!("服务已启动: 127.0.0.1:{port}"),
+                                });
+                                continue;
                             }
                             if value.get("restartRequired").and_then(|value| value.as_bool()) == Some(true) {
                                 self.notice = Some("更新已安装，请重启程序".to_string());
@@ -466,6 +481,50 @@ impl GuiApp {
                         .interactive(false),
                 );
             }
+
+            let services = self
+                .status
+                .as_ref()
+                .map(|status| status.use_services.clone())
+                .unwrap_or_default();
+            let tunnels = self
+                .status
+                .as_ref()
+                .map(|status| status.service_tunnels.clone())
+                .unwrap_or_default();
+            if !services.is_empty() {
+                ui.separator();
+                ui.heading("调试服务");
+                let mut service_action = None;
+                for service in &services {
+                    let running = tunnels.iter().find(|tunnel| tunnel.id == service.id);
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} ({})", service.name, service.port));
+                        if let Some(tunnel) = running {
+                            ui.label(format!("本地 127.0.0.1:{}", tunnel.local_port));
+                            if ui.small_button("停止").clicked() {
+                                service_action = Some(Action::StopService(service.id.clone()));
+                            }
+                        } else if ui.small_button("启动").clicked() {
+                            service_action = Some(Action::StartService(service.id.clone()));
+                        }
+                    });
+                    if let Some(tunnel) = running {
+                        ui.label(format!(
+                            "设置 {}={}",
+                            if service.id == "hdc" {
+                                "OHOS_HDC_SERVER_PORT"
+                            } else {
+                                "ANDROID_ADB_SERVER_PORT"
+                            },
+                            tunnel.local_port
+                        ));
+                    }
+                }
+                if let Some(action) = service_action {
+                    self.spawn_action("服务操作", action);
+                }
+            }
         }
     }
 
@@ -719,6 +778,20 @@ fn perform_action(port: u16, action: Action) -> Result<Value, String> {
             60,
         ),
         Action::Ports => http_json(port, "POST", "/api/use/ports", None, 30),
+        Action::StartService(id) => http_json(
+            port,
+            "POST",
+            "/api/use/service/start",
+            Some(&json!({ "id": id })),
+            60,
+        ),
+        Action::StopService(id) => http_json(
+            port,
+            "POST",
+            "/api/use/service/stop",
+            Some(&json!({ "id": id })),
+            30,
+        ),
         Action::SaveConfig(config) => {
             let value = serde_json::to_value(config).map_err(|error| error.to_string())?;
             http_json(port, "POST", "/api/config", Some(&value), 30)

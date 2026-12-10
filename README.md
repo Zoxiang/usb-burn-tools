@@ -18,9 +18,9 @@ Client-only USB over IP for remote flashing. Forward USB devices from a Linux or
 - All traffic is **WSS/TLS** (self-signed certificate, verified via the pairing code).
 - With Cloudflare signaling, the access endpoint is authenticated with an **HMAC derived from the code**; Cloudflare never sees the code and cannot substitute another endpoint.
 
-## Downloads (v1.6.1)
+## Downloads (v1.7.0)
 
-Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.6.1
+Release page: https://github.com/Zoxiang/zusb-bridge/releases/tag/v1.7.0
 
 | Platform | File | Notes |
 |---|---|---|
@@ -174,6 +174,48 @@ zusb-bridge.exe gui --web
 The access side still needs administrator rights for `usbipd bind`. Run the
 executable as administrator, or use `sudo`/elevation for the CLI.
 
+## HDC/ADB protocol sharing
+
+Instead of exporting a USB device through USB/IP, zusb-bridge can share the
+**HDC or ADB debug service** at the protocol level. This avoids the USB/IP
+driver handoff that can reset some HDC devices.
+
+On the access side, start the HDC and/or ADB server as usual. zusb-bridge
+detects:
+
+- HDC server on `127.0.0.1:8710`
+- ADB server on `127.0.0.1:5037`
+
+After pairing, the use side shows a **Debug services** card with **Start**.
+Starting a service opens a local TCP listener (default `18710` for HDC,
+`15037` for ADB; the actual port is displayed) and forwards it through the
+authenticated P2P tunnel.
+
+HDC:
+
+```bash
+export OHOS_HDC_SERVER_PORT=<localPort>
+hdc list targets
+```
+
+ADB:
+
+```bash
+export ANDROID_ADB_SERVER_PORT=<localPort>
+# or: export ADB_SERVER_SOCKET=tcp:127.0.0.1:<localPort>
+adb devices
+```
+
+CLI shortcut:
+
+```bash
+zusb-bridge use --pair CODE --host IP:9443 --service hdc
+zusb-bridge use --pair CODE --host IP:9443 --service adb
+```
+
+If the HDC/ADB server starts after pairing, pair again so the service list is
+refreshed. The access side does not start these servers itself.
+
 ## Diagnostic mode
 
 `diagnose` runs one batch report covering the program, USB/IP dependencies,
@@ -217,6 +259,7 @@ zusb-bridge diagnose
 
 # Use side (direct)
 zusb-bridge use --pair ABCD1234 --host 192.0.2.10:9443 --attach 1-1
+zusb-bridge use --pair ABCD1234 --host 192.0.2.10:9443 --service hdc
 
 # Use side (resolve the access address through Cloudflare signaling)
 zusb-bridge use --pair ABCD1234 --signal-url https://zusb-bridge-signal.<account>.workers.dev
